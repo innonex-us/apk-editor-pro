@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- Edit code directly in the project editor. Review and apply assistant suggestions to your draft with undo and explicit saving.
+- Recover the project manifest from the original copy, a matching APK, or the copy saved before the last recovery.
+- View installed app icons and replace directly referenced PNG launcher images in Quick Edit.
+- Improved phone and tablet layouts, keyboard handling, and Quick Edit input validation.
+- Added progress and previews to Deep Scan, Calls and Messages, and Recycle Bin. Deep Scan shows readable hidden, trashed, and lost files. Permission buttons appear only when access is missing.
+
 ## 1.0.3
 
 - The app requests call log, SMS, notifications, and storage at the screens that need them, and opens the system pages for all-files access, usage access, and unknown-app installs. Each of those screens shows whether access is granted and refreshes when you come back.
