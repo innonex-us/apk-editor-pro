@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- Updated the UI design across Projects, Editor, Assistant, Tools, and Recovery screens.
+- Deep Scan and Recycle Bin Quick Scan now run in the background when switching screens or backgrounding the app, with live previews as readable files are found.
+- Improved assistant response handling, file context handoff from Projects, and editor/engine stability.
+
 ## 1.0.4
 
 - Edit code directly in the project editor. Review and apply assistant suggestions to your draft with undo and explicit saving.
