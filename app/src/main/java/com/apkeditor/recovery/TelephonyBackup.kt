@@ -8,21 +8,31 @@ import android.provider.CallLog
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.apkeditor.core.Elevation
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
 
 data class CallRow(val number: String, val type: Int, val date: Long, val duration: Long, val name: String)
 data class SmsRow(val address: String, val body: String, val date: Long, val type: Int)
 data class CarveNote(val source: String, val text: String)
 
 object TelephonyBackup {
+    private const val RECORD_LIMIT = 2000
+
     fun canReadCalls(context: Context) = granted(context, Manifest.permission.READ_CALL_LOG)
     fun canWriteCalls(context: Context) = granted(context, Manifest.permission.WRITE_CALL_LOG)
     fun canReadSms(context: Context) = granted(context, Manifest.permission.READ_SMS)
 
-    fun readCalls(context: Context): List<CallRow> {
-        if (!canReadCalls(context)) return emptyList()
+    fun readCalls(
+        context: Context,
+        onProgress: ((Int, Int) -> Unit)? = null,
+    ): List<CallRow> {
+        if (!canReadCalls(context)) {
+            check(onProgress == null) { "Call log access is unavailable." }
+            return emptyList()
+        }
         return try {
             val rows = ArrayList<CallRow>()
             context.contentResolver.query(
@@ -30,12 +40,15 @@ object TelephonyBackup {
                 arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME),
                 null, null, "${CallLog.Calls.DATE} DESC",
             )?.use { cursor ->
+                val total = if (onProgress != null) cursor.count.coerceAtMost(RECORD_LIMIT) else 0
+                onProgress?.invoke(0, total)
                 val number = cursor.getColumnIndex(CallLog.Calls.NUMBER)
                 val type = cursor.getColumnIndex(CallLog.Calls.TYPE)
                 val date = cursor.getColumnIndex(CallLog.Calls.DATE)
                 val duration = cursor.getColumnIndex(CallLog.Calls.DURATION)
                 val name = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
-                while (cursor.moveToNext() && rows.size < 2000) {
+                while (rows.size < RECORD_LIMIT && cursor.moveToNext()) {
+                    onProgress?.invoke(rows.size, total)
                     rows += CallRow(
                         cursor.stringAt(number),
                         cursor.intAt(type),
@@ -44,15 +57,25 @@ object TelephonyBackup {
                         cursor.stringAt(name),
                     )
                 }
-            }
+                onProgress?.invoke(rows.size, total)
+            } ?: check(onProgress == null) { "Call log could not be read." }
             rows
-        } catch (_: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (onProgress != null) throw failure
             emptyList()
         }
     }
 
-    fun readSms(context: Context): List<SmsRow> {
-        if (!canReadSms(context)) return emptyList()
+    fun readSms(
+        context: Context,
+        onProgress: ((Int, Int) -> Unit)? = null,
+    ): List<SmsRow> {
+        if (!canReadSms(context)) {
+            check(onProgress == null) { "SMS access is unavailable." }
+            return emptyList()
+        }
         return try {
             val rows = ArrayList<SmsRow>()
             context.contentResolver.query(
@@ -60,16 +83,23 @@ object TelephonyBackup {
                 arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
                 null, null, "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->
+                val total = if (onProgress != null) cursor.count.coerceAtMost(RECORD_LIMIT) else 0
+                onProgress?.invoke(0, total)
                 val address = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
                 val body = cursor.getColumnIndex(Telephony.Sms.BODY)
                 val date = cursor.getColumnIndex(Telephony.Sms.DATE)
                 val type = cursor.getColumnIndex(Telephony.Sms.TYPE)
-                while (cursor.moveToNext() && rows.size < 2000) {
+                while (rows.size < RECORD_LIMIT && cursor.moveToNext()) {
+                    onProgress?.invoke(rows.size, total)
                     rows += SmsRow(cursor.stringAt(address), cursor.stringAt(body), cursor.longAt(date), cursor.intAt(type))
                 }
-            }
+                onProgress?.invoke(rows.size, total)
+            } ?: check(onProgress == null) { "SMS could not be read." }
             rows
-        } catch (_: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (onProgress != null) throw failure
             emptyList()
         }
     }
@@ -137,21 +167,22 @@ object TelephonyBackup {
 
     suspend fun carve(context: Context, elevation: Elevation): List<CarveNote> {
         if (!elevation.shizukuGranted() && !elevation.rootCached()) return emptyList()
-        val dest = File(context.cacheDir, "carve").apply { mkdirs() }
-        elevation.exec(
-            "mkdir -p ${dest.absolutePath} && " +
+        val dest = Files.createTempDirectory(context.cacheDir.toPath(), "carve-").toFile()
+        try {
+            elevation.exec(
                 "cp /data/data/com.android.providers.telephony/databases/mmssms.db ${dest.absolutePath}/mmssms.db 2>/dev/null; " +
-                "cp /data/data/com.android.providers.telephony/databases/mmssms.db-wal ${dest.absolutePath}/mmssms.db-wal 2>/dev/null; " +
-                "cp /data/user/0/com.android.providers.contacts/databases/calllog.db ${dest.absolutePath}/calllog.db 2>/dev/null; " +
-                "chmod 666 ${dest.absolutePath}/* 2>/dev/null; true",
-        )
-        val live = readSms(context).map { it.body }.toSet()
-        val notes = ArrayList<CarveNote>()
-        dest.listFiles().orEmpty().forEach { file ->
-            if (!file.isFile || file.length() == 0L) return@forEach
-            notes += stringsIn(file).filter { it !in live }.take(40).map { CarveNote(file.name, it) }
+                    "cp /data/data/com.android.providers.telephony/databases/mmssms.db-wal ${dest.absolutePath}/mmssms.db-wal 2>/dev/null; " +
+                    "cp /data/user/0/com.android.providers.contacts/databases/calllog.db ${dest.absolutePath}/calllog.db 2>/dev/null; " +
+                    "chmod 644 ${dest.absolutePath}/* 2>/dev/null; true",
+            )
+            val live = readSms(context).map { it.body }.toSet()
+            return dest.listFiles().orEmpty().flatMap { file ->
+                if (!file.isFile || file.length() == 0L) emptyList()
+                else stringsIn(file).filter { it !in live }.take(40).map { CarveNote(file.name, it) }
+            }
+        } finally {
+            dest.deleteRecursively()
         }
-        return notes
     }
 
     fun latestBackup(context: Context): File? =

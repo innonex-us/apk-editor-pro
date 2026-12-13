@@ -4,7 +4,7 @@ APK Editor is an on-device Android workbench for opening an installed app or a p
 
 The release checker looks at GitHub Releases for `innonex-us/apk-editor-pro`. That owner and repository are fixed in `version.properties`.
 
-Tools also include a resource monitor, a recycle bin, and call/SMS backup. Data and screen time need usage access. Memory and CPU for other apps, storage carving, and telephony database copies need Shizuku or root. SMS restore only succeeds when Android allows this app to write messages. Files deleted by other apps before this app was installed are not guaranteed to be recoverable.
+Tools include a resource monitor, a recycle bin, Deep Scan, and call/SMS backup. Deep Scan previews hidden, trashed, and lost files that are still readable. Calls and Messages scans records available through Android and lets you preview them before exporting a backup. Database fragments and memory or CPU usage for other apps require Shizuku or root. Data usage and screen time require usage access. SMS restore requires Android to allow this app to write messages.
 
 ## Install
 

@@ -7,6 +7,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.apkeditor.recovery.TelephonyBackup
+import kotlinx.coroutines.flow.map
 import java.util.concurrent.TimeUnit
 
 class TelephonyBackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -22,6 +23,10 @@ class TelephonyBackupWorker(context: Context, params: WorkerParameters) : Corout
 
     companion object {
         private const val NAME = "telephony-backup"
+
+        fun scheduled(context: Context) =
+            WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(NAME)
+                .map { work -> work.any { !it.state.isFinished } }
 
         fun schedule(context: Context, enabled: Boolean) {
             val manager = WorkManager.getInstance(context)

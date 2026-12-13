@@ -2,6 +2,11 @@ package com.apkeditor.ui
 
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import com.apkeditor.recovery.CarveHit
+import com.apkeditor.ui.screens.CallsBody
+import com.apkeditor.ui.screens.DeepScanBody
+import com.apkeditor.ui.screens.LogPreview
+import com.apkeditor.ui.screens.ScanStatus
 import com.apkeditor.ui.studio.AnalyzerBody
 import com.apkeditor.ui.studio.AnalyzerUi
 import com.apkeditor.ui.studio.AppDetail
@@ -196,20 +201,43 @@ private fun Frame(screen: String, dark: Boolean) {
                     "Deleting a project in this app moves it here. A scan cannot promise older deletions.",
                     str, str, {}, {}, str,
                     accessState = "All files access is off. A full scan needs that setting.",
-                )
-                "calls" -> com.apkeditor.ui.screens.CallsBody(18, 42, "Export needs read permission. Root carve is best effort and is not a guaranteed undelete.", listOf("mmssms.db: leftover text fragment"), false, {}, {}, {}, {}, {}, bool, accessState = "Call log missing. SMS missing. Write call log missing.")
-                "deep-scan" -> com.apkeditor.ui.screens.DeepScanBody(
-                    "Scanned 1480 · found 3",
-                    "All",
-                    listOf(
-                        com.apkeditor.ui.screens.DeepUi("JPEG", "/sdcard/LOST.DIR/photo.jpg", "240 KB", "2026-12-01", "storage"),
-                        com.apkeditor.ui.screens.DeepUi("PDF", "/sdcard/Download/notes.pdf", "88 KB", "2026-11-02", "storage"),
-                        com.apkeditor.ui.screens.DeepUi("SQLite", "/data/local/tmp/cache.db", "fragment", "unknown", "fragment"),
-                    ),
-                    "Signature matches only. This is not a raw-disk undelete and it does not rebuild deleted SQLite rows.",
-                    false, str, {}, {}, intFn, {}, bool, false,
-                    accessState = "All files access is off. A full scan needs that setting.",
                     needsGrant = true,
+                )
+                "calls" -> CallsBody(
+                    status = ScanStatus("Reading SMS", "20 of 42 records", 20f / 42f),
+                    scanning = true,
+                    busy = false,
+                    missingReadAccess = false,
+                    canScan = true,
+                    calls = listOf(LogPreview("Morgan", "Incoming  ·  Dec 1", "01:21")),
+                    messages = emptyList(),
+                    fragments = emptyList(),
+                    daily = false,
+                    onStart = {},
+                    onStop = {},
+                    onPreview = {},
+                    onExport = {},
+                    onRestoreCalls = {},
+                    onRestoreSms = {},
+                    onPermissions = {},
+                    onCarve = {},
+                    onDaily = bool,
+                )
+                "deep-scan" -> DeepScanBody(
+                    status = ScanStatus("Scan complete", "3 files found. Tap a result to preview it."),
+                    filter = "All",
+                    hits = listOf(
+                        CarveHit("1", "/sdcard/LOST.DIR/photo.jpg", "JPEG", "jpg", 245760, 1796083200000, "Lost file"),
+                        CarveHit("2", "/sdcard/Download/.hidden/notes.pdf", "PDF", "pdf", 90112, 1793664000000, "Hidden"),
+                        CarveHit("3", "/sdcard/DCIM/.trashed-123-photo.png", "PNG", "png", 10390, 1796083200000, "Trash"),
+                    ),
+                    running = false,
+                    needsGrant = false,
+                    onFilter = str,
+                    onStart = {},
+                    onStop = {},
+                    onSelect = {},
+                    onGrant = {},
                 )
                 "tools" -> Column(Modifier.fillMaxSize()) {
                     com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
