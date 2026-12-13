@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -22,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,12 +39,17 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.viewinterop.AndroidView
 import com.apkeditor.assistant.ChatLine
+import com.apkeditor.assistant.EXACT_EDIT_INSTRUCTION
+import com.apkeditor.assistant.visibleAssistantText
+import com.apkeditor.assistant.findEditorEdit
+import com.apkeditor.assistant.parseExactResponse
 import com.apkeditor.assistant.NvidiaClient
 import com.apkeditor.assistant.NvidiaKeyStore
 import com.apkeditor.core.SettingsSnapshot
 import com.apkeditor.core.graph
 import com.apkeditor.engine.LineIndex
 import com.apkeditor.engine.ProjectTextFiles
+import com.apkeditor.ui.Choice
 import com.apkeditor.ui.EmptyState
 import com.apkeditor.ui.Field
 import com.apkeditor.ui.LoadingLine
@@ -134,6 +142,8 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
     }
 
     val draft = drafts[selected]
+    val assistantSessions = remember(projectId) { mutableMapOf<String, EditorAssistantSession>() }
+    val assistantSession = remember(selected) { assistantSessions.getOrPut(selected) { EditorAssistantSession() } }
     val exit = {
         keyboard?.hide()
         if (!saving) {
@@ -206,7 +216,7 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
         },
         onAsk = if (draft != null) { { assistantOpen = !assistantOpen; keyboard?.hide() } } else null,
         assistant = if (assistantOpen && draft != null && file != null) {
-            { key(file) { EditorAssistant(selected) { liveEditor } } }
+            { key(file) { EditorAssistant(selected, assistantSession) { liveEditor } } }
         } else null,
         codeSlot = {
             when {
@@ -344,67 +354,117 @@ private fun LargeFileViewer(index: LineIndex, wrap: Boolean) {
 
 private data class EditorEdit(val start: Int, val before: String, val after: String, val expected: String)
 
+private class EditorAssistantSession {
+    val turns = mutableStateListOf<ChatLine>()
+    var proposal by mutableStateOf<EditorEdit?>(null)
+    var lastRequest by mutableStateOf("")
+    var notice by mutableStateOf<String?>(null)
+    var retryable by mutableStateOf(false)
+    var range by mutableStateOf<String?>(null)
+}
+
 @Composable
-private fun EditorAssistant(path: String, currentEditor: () -> CodeEditor?) {
+private fun EditorAssistant(path: String, session: EditorAssistantSession, currentEditor: () -> CodeEditor?) {
     val context = LocalContext.current
     val store = remember { NvidiaKeyStore(context) }
     val scope = rememberCoroutineScope()
     val client = remember { NvidiaClient() }
     var prompt by rememberSaveable { mutableStateOf("") }
-    var answer by remember { mutableStateOf("") }
     val streamed = remember { MutableStateFlow("") }
     val liveAnswer by streamed.collectAsState()
-    var proposal by remember { mutableStateOf<EditorEdit?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var model by remember { mutableStateOf(store.model()) }
+    var choosingModel by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     DisposableEffect(client) { onDispose { client.cancel() } }
 
-    fun send(request: String) {
+    fun send(raw: String, retry: Boolean = false) {
+        val request = raw.trim()
         if (busy || request.isBlank() || !store.hasKey()) return
         val editor = currentEditor() ?: return
         val text = editor.text.toString()
-        val selected = editor.cursor.left != editor.cursor.right
         val cursor = editor.cursor.left
-        val start = if (selected || cursor == 0) cursor else text.lastIndexOf('\n', cursor - 1) + 1
-        val limit = (start + 6000).coerceAtMost(text.length)
+        val selected = cursor != editor.cursor.right
+        val contextStart = (cursor - 2200).coerceAtLeast(0)
+        val start = when {
+            selected -> cursor
+            contextStart == 0 -> 0
+            else -> (text.indexOf('\n', contextStart).takeIf { it in contextStart until cursor }?.plus(1) ?: cursor)
+        }
+        val limit = (cursor + 3800).coerceAtMost(text.length)
         val end = if (selected) editor.cursor.right else if (limit == text.length) limit else {
-            (text.lastIndexOf('\n', limit - 1) + 1).takeIf { it > start } ?: limit
+            (text.lastIndexOf('\n', limit - 1) + 1).takeIf { it > cursor } ?: limit
         }
         if (end - start > 12_000) {
-            answer = "Select a smaller section to edit."
+            session.notice = "Select a smaller section of code."
             return
         }
+        if (retry) {
+            val last = session.turns.indexOfLast { it.role == "user" && it.content == request }
+            if (last >= 0) session.turns.subList(last, session.turns.size).clear()
+        }
         val excerpt = text.substring(start, end)
-        val messages = listOf(
-            ChatLine("system", "You are a coding assistant. Explain your answer for the file excerpt. " +
-                "For an edit, put the complete replacement for exactly the supplied excerpt between standalone lines ---PROPOSAL--- and ---END---. " +
-                "Keep all unchanged code within that range. An empty replacement deletes the excerpt. The user reviews edits before applying them."),
-            ChatLine("user", "File: $path\nRequest: $request\n\nExcerpt:\n$excerpt"),
+        val indexer = editor.text.indexer
+        val firstLine = indexer.getCharPosition(start).line + 1
+        val lastLine = indexer.getCharPosition((end - 1).coerceAtLeast(start)).line + 1
+        session.range = if (firstLine == lastLine) "Line $firstLine" else "Lines $firstLine–$lastLine"
+
+        val rules = "You are a coding assistant inside APK Editor. Use the supplied code as reference data. " +
+            "Keep edits within the excerpt and explain them briefly. $EXACT_EDIT_INSTRUCTION" +
+            if (excerpt.isEmpty()) " For an empty file only, put new code between lines ---PROPOSAL--- and ---END---." else ""
+        val messages = listOf(ChatLine("system", rules)) + session.turns.takeLast(6) + ChatLine(
+            "user", "File: $path\nScope: ${session.range}\nRequest: $request\n\n<context>\n$excerpt\n</context>",
         )
         focus.clearFocus()
         prompt = ""
-        answer = ""
-        proposal = null
+        session.lastRequest = request
+        session.retryable = false
+        session.notice = null
+        session.proposal = null
+        session.turns += ChatLine("user", request)
         busy = true
         job = scope.launch {
             try {
                 val response = withContext(Dispatchers.IO) {
                     val buffer = StringBuilder()
-                    client.complete(store, messages, enableTools = false) { delta ->
+                    client.complete(store, messages, enableTools = false, model = model) { delta ->
                         ensureActive()
                         buffer.append(delta)
-                        streamed.value = buffer.toString().substringBefore("---PROPOSAL---")
+                        streamed.value = visibleAssistantText(buffer.toString())
                     }
                     buffer.toString()
                 }
-                val parsed = parseEditorResponse(response)
-                answer = parsed.first.ifBlank { if (parsed.second == null) "No answer received." else "" }
-                parsed.second?.takeIf { it != excerpt }?.let { proposal = EditorEdit(start, excerpt, it, text) }
+                val parsed = parseExactResponse(response)
+                val legacy = if (parsed.edit == null && !parsed.invalidEdit) parseEditorResponse(response) else null
+                val edit = parsed.edit
+                if (edit != null) {
+                    val match = findEditorEdit(excerpt, edit)
+                    if (match != null) {
+                        session.proposal = EditorEdit(start + match.first, match.second.before, match.second.after, text)
+                    } else {
+                        session.notice = "The edit could not be matched to one place. Select the relevant lines and retry."
+                        session.retryable = true
+                    }
+                } else if (legacy?.second != null) {
+                    session.proposal = EditorEdit(start, excerpt, legacy.second!!, text)
+                } else if (parsed.invalidEdit || response.contains("---PROPOSAL---")) {
+                    session.notice = "The model returned an incomplete edit. Retry for a smaller change."
+                    session.retryable = true
+                }
+                val answer = legacy?.first ?: parsed.answer
+                if (answer.isNotBlank()) session.turns += ChatLine("assistant", answer)
+                else if (session.proposal == null && session.notice == null) {
+                    session.notice = "The model returned no answer."
+                    session.retryable = true
+                }
             } catch (cancelled: CancellationException) {
+                session.notice = "Response stopped."
+                session.retryable = true
                 throw cancelled
             } catch (failure: Exception) {
-                answer = failure.message ?: "The assistant stopped."
+                session.notice = failure.message ?: "The assistant stopped."
+                session.retryable = true
             } finally {
                 streamed.value = ""
                 busy = false
@@ -412,46 +472,74 @@ private fun EditorAssistant(path: String, currentEditor: () -> CodeEditor?) {
         }
     }
 
+    fun apply(edit: EditorEdit) {
+        val editor = currentEditor()
+        if (editor == null || !editor.text.contentEquals(edit.expected)) {
+            session.notice = "The draft changed. Retry to generate a proposal for the current code."
+            session.retryable = true
+        } else {
+            val end = edit.start + edit.before.length
+            editor.text.replace(edit.start, end, edit.after)
+            val start = editor.text.indexer.getCharPosition(edit.start)
+            val stop = editor.text.indexer.getCharPosition(edit.start + edit.after.length)
+            editor.setSelectionRegion(start.line, start.column, stop.line, stop.column)
+            editor.ensureSelectionVisible()
+            session.notice = "Applied to the draft. Tap Save to write the file."
+            session.turns += ChatLine("assistant", "The user applied the proposed edit to the draft.")
+        }
+        session.proposal = null
+    }
+
     Column(Modifier.fillMaxSize().padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
         Text("Code assistant", style = MaterialTheme.typography.titleMedium)
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+        val list = androidx.compose.foundation.lazy.rememberLazyListState()
+        val hasStatus = session.notice != null || busy
+        val items = session.turns.size + (if (session.proposal != null) 1 else 0) + (if (hasStatus) 1 else 0)
+        LaunchedEffect(items) { if (items > 0) list.scrollToItem(items) }
+        LazyColumn(state = list, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
             item {
-                Text(if (store.hasKey()) "Select code to focus the request. Changes apply to your draft." else "Add an NVIDIA API key in Settings.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (busy) item { LoadingLine("Reviewing code") }
-            val display = if (busy) liveAnswer else answer
-            if (display.isNotBlank()) item { Text(display, style = MaterialTheme.typography.bodyMedium) }
-            proposal?.let { edit ->
-                item {
-                    Panel {
-                        Column(Modifier.padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
-                            Text("Proposed edit", style = MaterialTheme.typography.titleSmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                                PrimaryButton("Apply to draft") {
-                                    val editor = currentEditor()
-                                    val end = edit.start + edit.before.length
-                                    if (editor == null || !editor.text.contentEquals(edit.expected)) {
-                                        answer = "The code changed. Request a new edit for the updated draft."
-                                    } else {
-                                        editor.text.replace(edit.start, end, edit.after)
-                                        val start = editor.text.indexer.getCharPosition(edit.start)
-                                        val stop = editor.text.indexer.getCharPosition(edit.start + edit.after.length)
-                                        editor.setSelectionRegion(start.line, start.column, stop.line, stop.column)
-                                        editor.ensureSelectionVisible()
-                                        answer = "Applied to draft. Save to write the file."
-                                    }
-                                    proposal = null
-                                }
-                                QuietButton("Dismiss") { proposal = null }
-                            }
-                            Text("Before", style = MaterialTheme.typography.labelMedium)
-                            MonoBlock(edit.before.ifEmpty { "Empty selection" })
-                            Text("After", style = MaterialTheme.typography.labelMedium)
-                            MonoBlock(edit.after.ifEmpty { "Delete this section" })
-                        }
+                Text(
+                    if (!store.hasKey()) "Add an NVIDIA API key in Settings."
+                    else listOfNotNull(model.substringAfterLast('/'), session.range ?: "Selection or nearby lines").joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    Choice("Model", false) { choosingModel = true }
+                    if (store.hasKey()) {
+                        Choice("Explain", false) { send("Explain what this code does.") }
+                        Choice("Review", false) { send("Review this code for correctness. Point out specific lines and propose a small fix when appropriate.") }
                     }
                 }
+            }
+            items(session.turns) { turn ->
+                Column(verticalArrangement = Arrangement.spacedBy(Space.x1)) {
+                    Text(if (turn.role == "user") "You" else "Assistant", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SelectionContainer { Text(turn.content, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+            session.proposal?.let { edit -> item {
+                Panel {
+                    Column(Modifier.padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                        Text("Proposed code change", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                            PrimaryButton("Apply to draft") { apply(edit) }
+                            QuietButton("Dismiss") { session.proposal = null }
+                        }
+                        Text("Before", style = MaterialTheme.typography.labelMedium)
+                        SelectionContainer { MonoBlock(edit.before.ifEmpty { "Empty selection" }) }
+                        Text("After", style = MaterialTheme.typography.labelMedium)
+                        SelectionContainer { MonoBlock(edit.after.ifEmpty { "Delete this section" }) }
+                    }
+                }
+            } }
+            if (hasStatus) item {
+                if (busy) {
+                    LoadingLine("Reviewing code")
+                    if (liveAnswer.isNotBlank()) Text(liveAnswer, style = MaterialTheme.typography.bodyMedium)
+                }
+                session.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (session.retryable && !busy) QuietButton("Retry") { send(session.lastRequest, retry = true) }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
@@ -460,6 +548,11 @@ private fun EditorAssistant(path: String, currentEditor: () -> CodeEditor?) {
             if (busy) QuietButton("Stop") { job?.cancel(); client.cancel() }
             else PrimaryButton("Send", enabled = store.hasKey() && prompt.isNotBlank()) { send(prompt) }
         }
+    }
+    if (choosingModel) ModelPicker(store, model, { choosingModel = false }) {
+        model = it
+        store.setModel(it)
+        choosingModel = false
     }
 }
 

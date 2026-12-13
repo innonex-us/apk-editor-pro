@@ -52,6 +52,12 @@ class Notifier(private val context: Context) {
             },
         )
         manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_RECOVERY, "Recovery scans", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Progress and results for background recovery scans"
+                setShowBadge(false)
+            },
+        )
+        manager.createNotificationChannel(
             NotificationChannel(CHANNEL_UPDATES, context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = context.getString(R.string.channel_updates_desc)
             },
@@ -60,6 +66,7 @@ class Notifier(private val context: Context) {
 
     companion object {
         const val CHANNEL_BUILDS = "builds"
+        const val CHANNEL_RECOVERY = "recovery"
         const val CHANNEL_UPDATES = "updates"
     }
 }

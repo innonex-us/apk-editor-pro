@@ -12,6 +12,16 @@ import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.ContentScale
+import androidx.work.WorkManager
+import com.apkeditor.work.RecoveryScan
+import com.apkeditor.work.startRecoveryScan
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,7 +42,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -67,9 +76,6 @@ import com.apkeditor.ui.pageGutter
 import com.apkeditor.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -139,7 +145,8 @@ fun DeepScanBody(
     val context = LocalContext.current
     val gutter = pageGutter()
     val types = remember(hits) { listOf("All") + hits.map { it.type }.distinct().sorted() }
-    val shown = remember(hits, filter) { if (filter == "All") hits else hits.filter { it.type == filter } }
+    val activeFilter = filter.takeIf { it in types } ?: "All"
+    val shown = remember(hits, activeFilter) { if (activeFilter == "All") hits else hits.filter { it.type == activeFilter } }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Deep scan", "Find hidden, trashed, and lost files", onBack = onBack)
         LazyColumn(
@@ -150,23 +157,30 @@ fun DeepScanBody(
             item {
                 ScanPanel(status, running) {
                     if (needsGrant) QuietButton("Grant storage access", onClick = onGrant)
-                    if (running) QuietButton("Stop scan", onClick = onStop)
-                    else PrimaryButton("Start deep scan", onClick = onStart)
+                    if (running) {
+                        Text("You can leave this page while the scan runs.", style = MaterialTheme.typography.bodySmall)
+                        QuietButton("Stop scan", onClick = onStop)
+                    } else PrimaryButton("Start deep scan", onClick = onStart)
                 }
             }
             if (hits.isNotEmpty()) {
-                item { SectionLabel("Results · ${shown.size}") }
-                if (types.size > 2) {
+                item { SectionLabel("${if (running) "Live results" else "Results"} · ${shown.size}") }
+                if (types.size > 1) {
                     item {
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                            types.forEach { type -> Choice(type, filter == type) { onFilter(type) } }
+                            types.forEach { type -> Choice(type, activeFilter == type) { onFilter(type) } }
                         }
                     }
                 }
                 items(shown, key = { it.path }) { hit ->
                     Panel {
-                        QuietRow(File(hit.path).name, "${hit.source}  ·  ${hit.type}  ·  ${recordDate(context, hit.modified)}",
-                            trailing = formatSize(hit.bytes), onClick = { onSelect(hit) })
+                        Row(Modifier.fillMaxWidth().clickable { onSelect(hit) }, verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.padding(start = Space.x3)) { ResultThumbnail(hit) }
+                            Box(Modifier.weight(1f)) {
+                                QuietRow(File(hit.path).name, "${hit.source}  ·  ${hit.type}  ·  ${recordDate(context, hit.modified)}",
+                                    trailing = formatSize(hit.bytes))
+                            }
+                        }
                     }
                 }
             }
@@ -178,63 +192,35 @@ fun DeepScanBody(
 fun DeepScanTool(onBack: (() -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var hits by remember { mutableStateOf(emptyList<CarveHit>()) }
+    val work by rememberRecoveryWork(RecoveryScan.Deep)
+    val results by rememberRecoveryResults(work)
+    val running = work?.state?.isFinished == false
     var filter by remember { mutableStateOf("All") }
-    val progress = remember { MutableStateFlow(ScanStatus("Ready to scan", "Checks accessible storage for hidden and trash items. Fully erased files are outside this scan.")) }
-    val status by progress.collectAsState()
-    var running by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<ScanStatus?>(null) }
+    val ready = ScanStatus("Ready to scan", "Checks accessible storage for hidden and trash items. Fully erased files are outside this scan.")
     var selected by remember { mutableStateOf<CarveHit?>(null) }
-    var scan by remember { mutableStateOf<Job?>(null) }
     var storage by remember { mutableStateOf(Access.canReadSharedStorage(context)) }
     var shared by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     val grant = rememberStorageGrant { storage = Access.canReadSharedStorage(context) }
     OnResume { storage = Access.canReadSharedStorage(context) }
 
-    DeepScanBody(status, filter, hits, running, !storage, { filter = it }, onStart = start@{
-        if (running || restoring) return@start
-        val allowed = Access.canReadSharedStorage(context)
-        storage = allowed
-        val elevation = context.graph().elevation
-        if (!allowed && !elevation.shizukuGranted() && !elevation.rootCached()) {
-            progress.value = ScanStatus("Storage access needed", Access.storageState(context))
-            return@start
-        }
-        running = true
-        selected = null
-        filter = "All"
-        hits = emptyList()
-        progress.value = ScanStatus("Looking for hidden and trash items")
-        scan = scope.launch {
-            try {
-                hits = withContext(Dispatchers.IO) {
-                    fun report(stage: String, checked: Int, total: Int, found: Int) {
-                        progress.value = if (total > 0) {
-                            ScanStatus(stage, "$checked of $total checked · $found found", checked.toFloat() / total)
-                        } else {
-                            ScanStatus("Looking for hidden and trash items", if (checked > 0) "$checked entries checked" else "")
-                        }
-                    }
-                    val local = DeepScan.scanStorage(allowed, { !isActive }) { checked, total, found ->
-                        report("Checking storage candidates", checked, total, found)
-                    }
-                    val elevated = DeepScan.scanElevated(elevation, allowed, { !isActive }) { checked, total, found ->
-                        report("Checking additional paths", checked, total, found)
-                    }
-                    (local + elevated).distinctBy { it.path }
-                }
-                val summary = if (hits.isEmpty()) "No hidden, trashed, or lost files found." else "${hits.size} files found. Tap a result to preview it."
-                progress.value = ScanStatus("Scan complete", summary + if (allowed) "" else " Shared storage access was unavailable.")
-            } catch (cancelled: CancellationException) {
-                progress.value = ScanStatus("Scan stopped")
-                throw cancelled
-            } catch (failure: Exception) {
-                progress.value = ScanStatus("Scan failed", failure.message ?: "Could not read storage.")
-            } finally {
-                running = false
+    DeepScanBody(notice ?: work.recoveryStatus(ready, results.count), filter, results.deep, running, !storage,
+        { filter = it }, onStart = start@{
+            if (running || restoring) return@start
+            storage = Access.canReadSharedStorage(context)
+            val elevation = context.graph().elevation
+            if (!storage && !elevation.shizukuGranted() && !elevation.rootCached()) {
+                notice = ScanStatus("Storage access needed", Access.storageState(context))
+                return@start
             }
-        }
-    }, onStop = { scan?.cancel() }, onSelect = { selected = it }, onGrant = grant, onBack = onBack)
+            notice = null
+            selected = null
+            filter = "All"
+            startRecoveryScan(context, RecoveryScan.Deep)
+        }, onStop = { WorkManager.getInstance(context).cancelUniqueWork(RecoveryScan.Deep.workName) },
+        onSelect = { selected = it }, onGrant = { notice = null; grant() }, onBack = onBack)
+
 
     selected?.let { hit ->
         FilePreviewDialog(
@@ -267,6 +253,35 @@ fun DeepScanTool(onBack: (() -> Unit)? = null) {
             if (restoring) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
+}
+
+@Composable
+private fun ResultThumbnail(hit: CarveHit) {
+    val file = remember(hit.path) { File(hit.path) }
+    val image by produceState<Bitmap?>(null, hit.path, hit.modified) {
+        if (hit.extension.lowercase() in imageFormats) {
+            value = withContext(Dispatchers.IO) { runCatching { decodePreviewImage(file, 128) }.getOrNull() }
+        }
+    }
+    val bitmap = image
+    if (bitmap == null) {
+        Icon(Icons.Outlined.Description, null, Modifier.size(40.dp).padding(7.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        Image(bitmap.asImageBitmap(), null, Modifier.size(40.dp), contentScale = ContentScale.Crop)
+    }
+}
+
+private val imageFormats = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+
+private fun decodePreviewImage(file: File, maxDimension: Int): Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, options)
+    var sample = 1
+    while (maxOf(options.outWidth, options.outHeight) / sample > maxDimension) sample *= 2
+    options.inJustDecodeBounds = false
+    options.inSampleSize = sample
+    return BitmapFactory.decodeFile(file.path, options)
 }
 
 private data class FilePreview(val image: Bitmap? = null, val text: String? = null)
@@ -311,15 +326,7 @@ internal fun FilePreviewDialog(
 }
 
 private fun loadPreview(file: File, extension: String): FilePreview = when (extension.lowercase()) {
-    "jpg", "jpeg", "png", "webp", "gif", "bmp" -> {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, options)
-        var sample = 1
-        while (maxOf(options.outWidth, options.outHeight) / sample > 1024) sample *= 2
-        options.inJustDecodeBounds = false
-        options.inSampleSize = sample
-        FilePreview(image = BitmapFactory.decodeFile(file.path, options))
-    }
+    in imageFormats -> FilePreview(image = decodePreviewImage(file, 1024))
     "pdf" -> ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
         PdfRenderer(descriptor).use { pdf ->
             if (pdf.pageCount == 0) FilePreview() else pdf.openPage(0).use { page ->

@@ -290,8 +290,8 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
             onJob(request.id)
         },
         onDecompile = {
-            val record = context.graph().projects.create(file.nameWithoutExtension, pkg)
-            val request = pipelineRequest(workDataOf("op" to "decode", "apk" to file.absolutePath, "projectId" to record.id))
+            val projectId = UUID.randomUUID().toString().take(8)
+            val request = pipelineRequest(workDataOf("op" to "decode", "apk" to file.absolutePath, "projectId" to projectId))
             WorkManager.getInstance(context).enqueue(request)
             onJob(request.id)
         },

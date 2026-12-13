@@ -49,6 +49,14 @@ object NvidiaWire {
         return text
     }
 
+    internal fun rejectsTools(code: Int, message: String): Boolean {
+        if (code != 400 && code != 422) return false
+        val lower = message.lowercase()
+        val mentionsTools = listOf("tool", "function calling", "function_call").any { it in lower }
+        val rejected = listOf("not support", "doesn't support", "unsupported", "not allowed", "not enabled", "only support").any { it in lower }
+        return mentionsTools && rejected
+    }
+
     fun explain(code: Int, body: String): String {
         val message = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty().ifBlank { body }
         val detail = message.trim().take(240)

@@ -32,7 +32,7 @@ data class Proposal(
     val payload: JSONObject,
 )
 
-class NvidiaException(val code: Int, message: String) : Exception(message)
+class NvidiaException(val code: Int, message: String, val toolSupportError: Boolean = false) : Exception(message)
 
 class NvidiaClient {
     @Volatile var connection: HttpURLConnection? = null
@@ -81,13 +81,14 @@ class NvidiaClient {
         store: NvidiaKeyStore,
         messages: List<ChatLine>,
         enableTools: Boolean = true,
+        model: String = store.model(),
         onText: (String) -> Unit,
     ): List<ToolCall> {
         stop.set(false)
         val key = store.apiKey()
         if (key.isBlank()) throw NvidiaException(0, "Add an NVIDIA API key in Settings.")
         val body = JSONObject()
-            .put("model", store.model())
+            .put("model", model)
             .put("temperature", store.temperature().toDouble())
             .put("max_tokens", store.maxTokens())
             .put("stream", true)
@@ -109,27 +110,45 @@ class NvidiaClient {
             val code = conn.responseCode
             if (code !in 200..299) {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw NvidiaException(code, NvidiaWire.explain(code, err))
+                throw NvidiaException(code, NvidiaWire.explain(code, err), enableTools && NvidiaWire.rejectsTools(code, err))
             }
-            val calls = mutableMapOf<Int, ToolCallBuilder>()
-            conn.inputStream.bufferedReader().useLines { lines ->
-                for (line in lines) {
-                    if (stop.get()) break
-                    if (!line.startsWith("data:")) continue
-                    val data = line.removePrefix("data:").trim()
-                    val text = NvidiaWire.deltaText(data) ?: break
-                    if (text.isNotEmpty()) onText(text)
-                    val json = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                    val toolDeltas = delta.optJSONArray("tool_calls") ?: continue
-                    for (i in 0 until toolDeltas.length()) {
-                        val part = toolDeltas.getJSONObject(i)
-                        val index = part.optInt("index", i)
-                        val builder = calls.getOrPut(index) { ToolCallBuilder() }
-                        if (part.has("id")) builder.id = part.optString("id")
-                        val fn = part.optJSONObject("function") ?: continue
-                        if (fn.has("name")) builder.name += fn.optString("name")
-                        if (fn.has("arguments")) builder.args += fn.optString("arguments")
+            val calls = sortedMapOf<Int, ToolCallBuilder>()
+            fun accept(data: String) {
+                val json = JSONObject(data)
+                val failure = json.optJSONObject("error")
+                if (failure != null) {
+                    val detail = failure.optString("message")
+                    throw NvidiaException(failure.optInt("code", 0), detail.ifBlank { "NVIDIA returned an error." },
+                        enableTools && NvidiaWire.rejectsTools(400, detail))
+                }
+                val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return
+                val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message")
+                val text = delta?.opt("content") as? String
+                if (!text.isNullOrEmpty()) onText(text)
+                val toolDeltas = delta?.optJSONArray("tool_calls")
+                if (toolDeltas != null) for (i in 0 until toolDeltas.length()) {
+                    val part = toolDeltas.getJSONObject(i)
+                    val index = part.optInt("index", i)
+                    val builder = calls.getOrPut(index) { ToolCallBuilder() }
+                    if (part.has("id")) builder.id = part.optString("id")
+                    val fn = part.optJSONObject("function") ?: continue
+                    if (fn.has("name")) builder.name += fn.optString("name")
+                    if (fn.has("arguments")) builder.args += fn.optString("arguments")
+                }
+                if (choice.optString("finish_reason") == "length") {
+                    throw NvidiaException(0, "The response reached the token limit. Try a smaller request or raise Max tokens in Settings.")
+                }
+            }
+            conn.inputStream.bufferedReader().use { reader ->
+                if (conn.contentType?.contains("application/json", true) == true) {
+                    if (!stop.get()) accept(reader.readText())
+                } else {
+                    reader.lineSequence().forEach { line ->
+                        if (stop.get()) return@use
+                        if (!line.startsWith("data:")) return@forEach
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]") return@use
+                        if (data.isNotBlank()) accept(data)
                     }
                 }
             }
@@ -138,7 +157,9 @@ class NvidiaClient {
             throw e
         } catch (e: UnknownHostException) {
             throw NvidiaException(0, "No network. The assistant needs a connection to NVIDIA.")
-        } catch (t: Throwable) {
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             throw NvidiaException(0, t.message ?: "The assistant stopped.")
         } finally {
             conn.disconnect()
@@ -189,6 +210,8 @@ private fun toolSchemas(): JSONArray = JSONArray().apply {
     tool("read_project_file", "Read up to 12,000 characters of text from the open project.", JSONObject()
         .put("path", str("path", "Path relative to the project"))
         .put("start_line", JSONObject().put("type", "integer").put("description", "One-based first line")), listOf("path"))
+    tool("list_project_files", "Find project files by filename.", JSONObject()
+        .put("query", str("query", "Filename or relative path fragment")), emptyList())
     tool("search_project", "Search smali and xml in the open project.", JSONObject().put("query", str("query", "Text or regex")), listOf("query"))
     tool("propose_file_edit", "Propose an exact edit in one existing text file. The user reviews and applies it.", JSONObject()
         .put("path", str("path", "Path relative to the project"))
@@ -221,6 +244,7 @@ object AssistantTools {
             when (call.name) {
                 "analyze_apk" -> analyze(projectDir)
                 "read_project_file" -> readFile(projectDir, args.optString("path"), args.optInt("start_line", 1))
+                "list_project_files" -> listFiles(projectDir, args.optString("query"))
                 "search_project" -> search(projectDir, args.optString("query"))
                 "propose_file_edit" -> proposeFileEdit(projectDir, args, proposals)
                 "propose_patch" -> propose(proposals, "Patch", diffPatch(args), "patch", args)
@@ -310,6 +334,22 @@ object AssistantTools {
         val start = startLine.coerceAtLeast(1)
         val excerpt = text.lineSequence().drop(start - 1).take(160).joinToString("\n").take(12_000)
         return "$path · starting at line $start\n$excerpt"
+    }
+
+    internal fun attachedText(dir: File, path: String): String =
+        ProjectTextFiles.read(ProjectTextFiles.resolve(dir, path)).take(7_000)
+
+    internal fun attachmentProposal(dir: File, path: String, edit: ExactEdit): Proposal? {
+        val proposals = mutableListOf<Proposal>()
+        proposeFileEdit(dir, JSONObject().put("path", path).put("before", edit.before).put("after", edit.after), proposals)
+        return proposals.firstOrNull()
+    }
+
+    private fun listFiles(dir: File?, query: String): String {
+        if (dir == null) return "No project is open."
+        val nodes = com.apkeditor.engine.ProjectFiles.index(dir)
+        return nodes.asSequence().filter { !it.directory && it.path.contains(query.trim(), true) }
+            .take(50).joinToString("\n") { it.path }.ifBlank { "No matching files." }
     }
 
     private fun proposeFileEdit(projectDir: File?, args: JSONObject, proposals: MutableList<Proposal>): String {

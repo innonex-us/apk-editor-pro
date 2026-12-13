@@ -37,16 +37,18 @@ object DeepScan {
     fun scanStorage(
         allowed: Boolean,
         cancel: () -> Boolean,
+        onHit: (CarveHit) -> Unit = {},
         onProgress: (Int, Int, Int) -> Unit,
     ): List<CarveHit> {
         if (!allowed) return emptyList()
         val root = Environment.getExternalStorageDirectory()?.canonicalFile ?: return emptyList()
-        return scanDirectory(root, cancel, onProgress)
+        return scanDirectory(root, cancel, onHit, onProgress)
     }
 
     internal fun scanDirectory(
         root: File,
         cancel: () -> Boolean,
+        onHit: (CarveHit) -> Unit = {},
         onProgress: (Int, Int, Int) -> Unit,
     ): List<CarveHit> {
         val candidates = ArrayList<File>()
@@ -57,7 +59,7 @@ object DeepScan {
         while (stack.isNotEmpty() && !cancel() && visited < MAX_ENTRIES) {
             val directory = stack.removeFirst()
             for (file in directory.listFiles().orEmpty()) {
-                if (cancel() || visited >= MAX_ENTRIES) return peekFiles(root, candidates, cancel, onProgress)
+                if (cancel() || visited >= MAX_ENTRIES) return peekFiles(root, candidates, cancel, onHit, onProgress)
                 visited++
                 if (Files.isSymbolicLink(file.toPath())) continue
                 if (file.isDirectory) {
@@ -68,13 +70,14 @@ object DeepScan {
                 if (visited % 200 == 0) onProgress(visited, 0, 0)
             }
         }
-        return peekFiles(root, candidates, cancel, onProgress)
+        return peekFiles(root, candidates, cancel, onHit, onProgress)
     }
 
     suspend fun scanElevated(
         elevation: Elevation,
         storageScanned: Boolean,
         cancel: () -> Boolean,
+        onHit: (CarveHit) -> Unit = {},
         onProgress: (Int, Int, Int) -> Unit,
     ): List<CarveHit> {
         if (cancel() || (!elevation.shizukuGranted() && !elevation.rootCached())) return emptyList()
@@ -91,7 +94,7 @@ object DeepScan {
             if (cancel()) return emptyList()
             val root = File(path)
             val files = listed.out.lineSequence().filter { it.startsWith("$path/") }.map(::File).toList()
-            peekFiles(root, files, cancel, onProgress)
+            peekFiles(root, files, cancel, onHit, onProgress)
         }.take(MAX_HITS)
     }
 
@@ -122,6 +125,7 @@ object DeepScan {
         root: File,
         files: List<File>,
         cancel: () -> Boolean,
+        onHit: (CarveHit) -> Unit = {},
         onProgress: (Int, Int, Int) -> Unit,
     ): List<CarveHit> {
         val hits = ArrayList<CarveHit>()
@@ -129,7 +133,10 @@ object DeepScan {
         onProgress(0, files.size, 0)
         files.forEachIndexed { index, file ->
             if (cancel() || hits.size >= MAX_HITS) return hits
-            runCatching { peek(root, file) }.getOrNull()?.let(hits::add)
+            runCatching { peek(root, file) }.getOrNull()?.let { hit ->
+                hits += hit
+                onHit(hit)
+            }
             if ((index + 1) % 20 == 0) onProgress(index + 1, files.size, hits.size)
         }
         onProgress(files.size, files.size, hits.size)

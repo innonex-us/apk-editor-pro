@@ -31,6 +31,12 @@ import com.apkeditor.engine.readPackageName
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 
 class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val logFile = File(context.filesDir, "logs/${params.id}.log").apply { parentFile?.mkdirs() }
@@ -39,6 +45,8 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val op = inputData.getString("op") ?: return Result.failure()
         try {
             setForeground(info("Preparing"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
         }
         return try {
@@ -48,7 +56,11 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 "quick" -> quick()
                 else -> Result.failure(workDataOf("error" to "Unknown job"))
             }
-        } catch (t: Throwable) {
+        } catch (cancelled: CancellationException) {
+            note("Job cancelled")
+            throw cancelled
+        } catch (t: Exception) {
+            currentCoroutineContext().ensureActive()
             note("Failed: ${t.message}")
             FirebaseSupport.recordNonFatal(applicationContext, t)
             notifyDone("Could not finish", t.message ?: "Unknown error", ongoing = false)
@@ -62,11 +74,36 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val apk = File(inputData.getString("apk")!!)
         val id = inputData.getString("projectId")!!
         val dir = File(applicationContext.filesDir, "projects/$id")
-        stage("Decoding resources")
-        ProjectCodec { note(it) }.decode(apk, dir)
-        val manifest = File(dir, "AndroidManifest.xml")
-        val pkg = if (manifest.isFile) readPackageName(manifest.readText()).orEmpty() else ""
-        applicationContext.graph().projects.upsert(ProjectRecord(id, apk.nameWithoutExtension, pkg, System.currentTimeMillis()))
+        val staging = File(applicationContext.filesDir, "decode-staging/${this.id}")
+        val coroutine = currentCoroutineContext()
+        var installed = false
+        var registered = false
+        try {
+            staging.deleteRecursively()
+            stage("Decoding resources")
+            runInterruptible(Dispatchers.IO) {
+                ProjectCodec { note(it) }.decode(apk, staging) {
+                    coroutine.ensureActive()
+                    if (isStopped || Thread.currentThread().isInterrupted) throw CancellationException("Decode cancelled")
+                }
+            }
+            val manifest = File(staging, "AndroidManifest.xml")
+            val pkg = if (manifest.isFile) readPackageName(manifest.readText()).orEmpty() else ""
+            stage("Saving project")
+            coroutine.ensureActive()
+            if (isStopped) throw CancellationException("Decode cancelled")
+            dir.parentFile?.mkdirs()
+            // Older queued jobs may already have an empty project folder.
+            if (dir.isDirectory && dir.list().orEmpty().isEmpty()) dir.delete()
+            Files.move(staging.toPath(), dir.toPath())
+            installed = true
+            coroutine.ensureActive()
+            applicationContext.graph().projects.upsert(ProjectRecord(id, apk.nameWithoutExtension, pkg, System.currentTimeMillis()))
+            registered = true
+        } finally {
+            if (installed && !registered) dir.deleteRecursively()
+            staging.deleteRecursively()
+        }
         FirebaseSupport.event(applicationContext, "decode")
         notifyDone("Project ready", apk.name, ongoing = false)
         return Result.success(workDataOf("projectId" to id, "message" to "Decoded"))
@@ -138,7 +175,7 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     private suspend fun stage(text: String) {
         note(text)
-        setProgress(workDataOf("stage" to text))
+        setProgress(workDataOf("stage" to text, "label" to inputData.getString("apk")?.let { File(it).name }))
         runCatching { setForeground(info(text)) }
     }
 
@@ -147,11 +184,16 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     private fun info(text: String): ForegroundInfo {
-        val notification = base(text, ongoing = true).setProgress(0, 0, true).build()
+        val builder = base(text, ongoing = true).setProgress(0, 0, true)
+        if (inputData.getString("op") == "decode") {
+            builder.addAction(0, "Cancel decoding", WorkManager.getInstance(applicationContext).createCancelPendingIntent(id))
+        }
+        val notification = builder.build()
+        val notificationId = id.hashCode()
         return if (Build.VERSION.SDK_INT >= 29) {
-            ForegroundInfo(42, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            ForegroundInfo(42, notification)
+            ForegroundInfo(notificationId, notification)
         }
     }
 
@@ -201,4 +243,6 @@ fun enqueuePipeline(context: Context, data: Data) =
         OneTimeWorkRequestBuilder<PipelineWorker>().setInputData(data).build(),
     ).let { Unit }
 
-fun pipelineRequest(data: Data) = OneTimeWorkRequestBuilder<PipelineWorker>().setInputData(data).build()
+fun pipelineRequest(data: Data) = OneTimeWorkRequestBuilder<PipelineWorker>().setInputData(data)
+    .apply { data.getString("op")?.let { addTag("pipeline-$it") } }
+    .build()

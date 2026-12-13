@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalFocusManager
@@ -426,22 +427,27 @@ fun ProjectBody(
     onRestore: (String) -> Unit,
     onToggle: (String) -> Unit = {},
     crumb: String = "Decoded workspace",
+    onBack: (() -> Unit)? = null,
+    snapshotsBusy: Boolean = false,
+    wideLayout: Boolean = rememberWidthClass() != WidthClass.Compact,
 ) {
-    val wide = rememberWidthClass() != WidthClass.Compact
+    val wide = wideLayout
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(title, crumb) {
-            PrimaryButton("Rebuild", onClick = onRebuild)
+        ScreenHeader(title, crumb, onBack = onBack) {
+            PrimaryButton("Rebuild", enabled = !snapshotsBusy, onClick = onRebuild)
         }
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = gutter, vertical = Space.x3),
+        FlowRow(
+            Modifier.padding(horizontal = gutter, vertical = Space.x3),
             horizontalArrangement = Arrangement.spacedBy(Space.x2),
+            verticalArrangement = Arrangement.spacedBy(Space.x1),
         ) {
             Choice("Files", true) { onKind("files") }
             Choice("Strings", false) { onKind("strings") }
             Choice("Colors", false) { onKind("colors") }
             Choice("Manifest", false) { onKind("manifest") }
             Choice("Assistant", false, onClick = onAssistant)
+            if (!wide) Choice("Snapshots", false) { onKind("snapshots") }
         }
         if (wide) {
             Row(Modifier.weight(1f)) {
@@ -450,25 +456,12 @@ fun ProjectBody(
                     FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-                Column(Modifier.weight(0.62f).padding(gutter).verticalScroll(rememberScrollState())) {
-                    Text(selected ?: "No file selected", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Open a file to edit it. Snapshots restore the workspace to an earlier copy.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.x2, bottom = Space.x4),
-                    )
-                    Field(note, onNote, "Snapshot note")
-                    QuietButton("Take snapshot", Modifier.padding(top = Space.x3), onSnapshot)
-                    if (snapshots.isNotEmpty()) {
-                        SectionLabel("Snapshots")
-                        Panel {
-                            snapshots.forEachIndexed { index, name ->
-                                if (index > 0) Hairline()
-                                QuietRow(name, "Restore this copy", onClick = { onRestore(name) })
-                            }
-                        }
+                Column(Modifier.weight(0.62f).padding(horizontal = gutter)) {
+                    selected?.let {
+                        Text(it.substringAfterLast('/'), style = MaterialTheme.typography.titleMedium)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    ProjectSnapshots(note, onNote, snapshots, onSnapshot, onRestore, snapshotsBusy)
                 }
             }
         } else {
@@ -476,6 +469,38 @@ fun ProjectBody(
                 Field(query, onQuery, "Filter files", clearable = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = {})
                 FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
             }
+        }
+    }
+}
+
+@Composable
+internal fun ProjectSnapshots(
+    note: String,
+    onNote: (String) -> Unit,
+    snapshots: List<String>,
+    onSnapshot: () -> Unit,
+    onRestore: (String) -> Unit,
+    busy: Boolean = false,
+) {
+    LazyColumn(contentPadding = PaddingValues(bottom = Space.x8), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+        item {
+            SectionLabel("Snapshots")
+            Panel {
+                Column(Modifier.padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    Field(note, onNote, "Snapshot note", placeholder = "Optional")
+                    PrimaryButton("Take snapshot", enabled = !busy, onClick = onSnapshot)
+                    if (busy) LoadingLine("Updating snapshots")
+                }
+            }
+        }
+        if (snapshots.isEmpty()) item {
+            Text("No snapshots yet.", style = MaterialTheme.typography.bodyMedium)
+        }
+        items(snapshots, key = { it }) { name ->
+            val date = name.toLongOrNull()?.let {
+                java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(it))
+            } ?: name
+            Panel { QuietRow(date, trailing = "Restore", onClick = if (busy) null else ({ onRestore(name) })) }
         }
     }
 }
@@ -500,7 +525,7 @@ fun FileTree(
                     .fillMaxWidth()
                     .background(if (active) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
                     .clickable { if (file.directory) onToggle(file.path) else onOpen(file.path) }
-                    .padding(start = (8 + file.depth * 14).dp, end = Space.x2, top = 7.dp, bottom = 7.dp),
+                    .padding(start = (8 + file.depth.coerceAtMost(6) * 14).dp, end = Space.x2, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (file.directory) {
@@ -653,21 +678,29 @@ private fun FlagFields(
 }
 
 @Composable
-fun JobBody(ui: JobUi, onInstall: () -> Unit, onShare: () -> Unit, onProject: () -> Unit, onCopy: () -> Unit) {
+fun JobBody(
+    ui: JobUi, onInstall: () -> Unit, onShare: () -> Unit, onProject: () -> Unit, onCopy: () -> Unit,
+    decoding: Boolean = false, onBack: (() -> Unit)? = null, onCancel: (() -> Unit)? = null,
+) {
     val gutter = pageGutter()
-    val stages = listOf("Decode", "Smali", "Resources", "Align", "Sign")
-    val active = stages.indexOfFirst { ui.stage.contains(it, true) }.let { if (it < 0) if (ui.running) 1 else stages.lastIndex else it }
+    val stages = if (decoding) listOf("Decode resources", "Save project") else listOf("Decode", "Smali", "Resources", "Align", "Sign")
+    val active = if (decoding) {
+        if (ui.stage.startsWith("Saving") || ui.hasProject) 1 else 0
+    } else {
+        stages.indexOfFirst { ui.stage.contains(it, true) }.let { if (it < 0) if (ui.running) 1 else stages.lastIndex else it }
+    }
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Build", ui.state)
+        ScreenHeader(if (decoding) "Decode package" else "Build", ui.state, onBack = onBack)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
             Text(ui.stage.ifBlank { "Waiting for the worker" }, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = Space.x5))
             if (ui.running) LoadingLine("Working")
+            if (onCancel != null) QuietButton("Cancel decoding", Modifier.padding(top = Space.x2), onCancel)
             SectionLabel("Stages")
             Panel {
                 stages.forEachIndexed { index, stage ->
                     if (index > 0) Hairline()
                     val mark = when {
-                        index < active -> "Done"
+                        index < active && ui.state != "CANCELLED" -> "Done"
                         index == active && ui.running -> "Now"
                         index == active && !ui.running && ui.error == null && ui.state == "SUCCEEDED" -> "Done"
                         else -> ""
@@ -1084,6 +1117,11 @@ fun ChatBody(
     applying: Boolean = false,
     projectName: String? = null,
     onBack: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
+    phase: String? = null,
+    proposalCount: Int = if (proposal == null) 0 else 1,
+    onOpenProposal: (() -> Unit)? = null,
     extra: @Composable () -> Unit = {},
 ) {
     val gutter = pageGutter()
@@ -1119,6 +1157,7 @@ fun ChatBody(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (!hasKey && onSettings != null) PrimaryButton("Open Settings", onClick = onSettings)
                             if (titled && hasKey && canSend) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
                                     listOf("Explain this APK", "Review code", "Suggest an edit").forEach { label ->
@@ -1149,7 +1188,11 @@ fun ChatBody(
                                     message.text.split("```").forEachIndexed { index, part ->
                                         if (part.isNotBlank()) {
                                             if (index % 2 == 0) Text(part.trim(), style = MaterialTheme.typography.bodyMedium)
-                                            else MonoBlock(part.substringAfter('\n', part).trimEnd())
+                                            else {
+                                                val language = part.substringBefore('\n').trim()
+                                                val code = if (language.matches(Regex("[A-Za-z0-9_+.-]{1,24}"))) part.substringAfter('\n', "") else part
+                                                MonoBlock(code.trimEnd())
+                                            }
                                         }
                                     }
                                 }
@@ -1160,10 +1203,12 @@ fun ChatBody(
                 proposal?.let { edit -> item {
                     Panel {
                         Column(Modifier.padding(Space.x4), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
-                            Text("Review proposed change", style = MaterialTheme.typography.titleMedium)
+                            Text(if (proposalCount > 1) "Review proposed change · $proposalCount pending" else "Review proposed change",
+                                style = MaterialTheme.typography.titleMedium)
                             Text(edit.title, style = MaterialTheme.typography.labelLarge)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
                                 PrimaryButton("Apply change", enabled = !busy && !applying, onClick = onApply)
+                                if (onOpenProposal != null && !applying) QuietButton("Open file", onClick = onOpenProposal)
                                 if (!applying) QuietButton("Dismiss", onClick = onDismissProposal)
                             }
                             SelectionContainer { MonoBlock(edit.diff) }
@@ -1171,8 +1216,15 @@ fun ChatBody(
                     }
                 } }
                 if (hasStatus) item {
-                    if (applying || busy) LoadingLine(if (applying) "Applying change" else "Assistant is working")
-                    error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    if (applying || busy) LoadingLine(if (applying) "Applying change" else phase ?: "Assistant is working")
+                    error?.let {
+                        Panel {
+                            Column(Modifier.padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                if (onRetry != null) QuietButton("Retry", onClick = onRetry)
+                            }
+                        }
+                    }
                 }
             }
             Hairline()

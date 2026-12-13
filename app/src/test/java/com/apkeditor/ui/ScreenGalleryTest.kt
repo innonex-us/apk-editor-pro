@@ -61,7 +61,7 @@ class ScreenGalleryTest {
             "dark-expanded" to expanded.copy(nightMode = NightMode.NIGHT, orientation = ScreenOrientation.LANDSCAPE),
         )
         val screens = listOf(
-            "home", "import", "apps", "project", "quick", "build",
+            "home", "import", "apps", "projects", "project", "quick", "build", "decode",
             "editor-xml", "editor-smali", "strings", "manifest",
             "analyzer", "patches", "chat-empty", "chat-thread", "settings", "settings-saved", "update",
             "monitor", "trash", "calls", "deep-scan", "editor-ai", "tools", "terminal", "key-dialog",
@@ -155,8 +155,8 @@ private val expanded = DeviceConfig(
 private fun Frame(screen: String, dark: Boolean) {
     val selected = when (screen) {
         "apps", "import", "quick" -> "apps"
-        "project", "editor-xml", "editor-smali", "strings", "manifest" -> "projects"
-        "analyzer", "patches", "build", "monitor", "trash", "calls", "deep-scan", "tools", "terminal" -> "tools"
+        "projects", "project", "editor-xml", "editor-smali", "strings", "manifest" -> "projects"
+        "analyzer", "patches", "build", "decode", "monitor", "trash", "calls", "deep-scan", "tools", "terminal" -> "tools"
         "editor-ai" -> "projects"
         "settings", "settings-saved" -> "settings"
         "chat-empty", "chat-thread" -> "home"
@@ -170,17 +170,32 @@ private fun Frame(screen: String, dark: Boolean) {
                 "apps" -> AppsBody("notes", str, false, bool, false, sampleApps, "com.example.notes", str) {
                     AppDetail(sampleApps[1], "PackageInstaller handles installs. Device actions need Shizuku or root.", {}, str)
                 }
+                "projects" -> com.apkeditor.ui.screens.ProjectsBody(
+                    listOf(com.apkeditor.core.ProjectRecord("notes", "Field Notes", "com.example.notes", 0)),
+                    listOf(java.util.UUID(0, 1) to "Field Notes.apk"), com.apkeditor.ui.rememberWidthClass() != com.apkeditor.ui.WidthClass.Compact,
+                    str, {}, onRemove = {},
+                )
                 "project" -> ProjectBody("notes", "", str, "", str, sampleTree, "smali/com/example/notes/MainActivity.smali", str, {}, {}, str, {}, listOf("2026-12-12 18:04"), str, crumb = "smali  /  com  /  example  /  notes  /  MainActivity.smali")
                 "quick" -> QuickBody(sampleQuick, str, str, str, str, str, str, bool, bool, bool, str, str, str, {}, {})
                 "build" -> JobBody(sampleJob, {}, {}, {}, {})
+                "decode" -> JobBody(sampleJob.copy(state = "RUNNING", stage = "Decoding resources", running = true, hasApk = false, hasProject = false),
+                    {}, {}, {}, {}, decoding = true, onCancel = {})
                 "editor-xml" -> EditorBody(listOf("AndroidManifest.xml", "MainActivity.smali"), 0, "AndroidManifest.xml", "", str, "", str, {}, {}, {}, {}, {}, null, {}, xmlSample, "xml")
                 "editor-smali" -> EditorBody(listOf("AndroidManifest.xml", "MainActivity.smali"), 1, "smali/com/example/notes/MainActivity.smali", "setContentView", str, "", str, {}, {}, {}, {}, {}, "Java", {}, smaliSample, "smali")
                 "strings" -> StringsBody(listOf("values", "values-fr"), "values", sampleStrings, "", str, intStr, str, {}, {})
                 "manifest" -> ManifestBody(listOf("activity" to listOf("com.example.notes.MainActivity", "com.example.notes.EditActivity"), "service" to listOf("com.example.notes.SyncService")), 6, "", str, twoStr, {}, onRecover = {}, onOpenXml = {})
                 "analyzer" -> AnalyzerBody(sampleAnalyzer, {})
                 "patches" -> PatchBody(listOf(PatchRow("Rename log tag", "*.smali   const-string \"Notes\""), PatchRow("Clear backup flag", "AndroidManifest.xml")), "", str, "*.smali", str, "", str, "", str, "Recipes run only on the open project, and only when you choose Run.", {}, intFn)
-                "chat-empty" -> ChatBody(false, "llama-3.1-8b-instruct", true, false, null, emptyList(), null, "", str, {}, str, {}, {})
-                "chat-thread" -> ChatBody(true, "llama-3.1-8b-instruct", true, false, null, sampleChat, sampleProposal, "", str, {}, str, {}, {})
+                "chat-empty" -> ChatBody(false, "llama-3.1-8b-instruct", false, false, null, emptyList(), null, "", str, {}, str, {}, {},
+                    onSettings = {})
+                "chat-thread" -> ChatBody(true, "llama-3.1-8b-instruct", true, false, null, sampleChat, sampleProposal, "", str, {}, str, {}, {},
+                    proposalCount = 2, onOpenProposal = {}, extra = {
+                        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 16.dp),
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                            com.apkeditor.ui.QuietButton("Model") {}
+                            com.apkeditor.ui.QuietButton("AndroidManifest.xml") {}
+                        }
+                    })
                 "settings" -> sampleSettings(null)
                 "settings-saved" -> sampleSettings("Key saved")
                 "update" -> HomeBody(sampleHome, {}, {}, {}, {}, {}, {}, {})
@@ -224,14 +239,14 @@ private fun Frame(screen: String, dark: Boolean) {
                     onDaily = bool,
                 )
                 "deep-scan" -> DeepScanBody(
-                    status = ScanStatus("Scan complete", "3 files found. Tap a result to preview it."),
+                    status = ScanStatus("Checking storage candidates", "9 of 20 checked · 3 found", 0.45f),
                     filter = "All",
                     hits = listOf(
                         CarveHit("1", "/sdcard/LOST.DIR/photo.jpg", "JPEG", "jpg", 245760, 1796083200000, "Lost file"),
                         CarveHit("2", "/sdcard/Download/.hidden/notes.pdf", "PDF", "pdf", 90112, 1793664000000, "Hidden"),
                         CarveHit("3", "/sdcard/DCIM/.trashed-123-photo.png", "PNG", "png", 10390, 1796083200000, "Trash"),
                     ),
-                    running = false,
+                    running = true,
                     needsGrant = false,
                     onFilter = str,
                     onStart = {},
@@ -239,15 +254,7 @@ private fun Frame(screen: String, dark: Boolean) {
                     onSelect = {},
                     onGrant = {},
                 )
-                "tools" -> Column(Modifier.fillMaxSize()) {
-                    com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
-                    com.apkeditor.ui.Panel(Modifier.padding(16.dp)) {
-                        listOf("Analyzer", "Compare", "Patches", "Resource monitor", "Recycle bin", "Deep scan", "Calls and messages").forEachIndexed { index, label ->
-                            if (index > 0) com.apkeditor.ui.Hairline()
-                            com.apkeditor.ui.QuietRow(label)
-                        }
-                    }
-                }
+                "tools" -> com.apkeditor.ui.screens.ToolsDirectory("", str, setOf("deep"), str)
                 "terminal" -> Column(Modifier.fillMaxSize()) {
                     com.apkeditor.ui.ScreenHeader("Terminal", "Shizuku or root")
                     Column(Modifier.padding(16.dp)) {

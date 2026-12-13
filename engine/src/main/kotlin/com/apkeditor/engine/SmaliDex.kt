@@ -18,20 +18,26 @@ import java.util.zip.ZipEntry
 internal class SmaliDexDecoder(
     private val apiLevel: Int,
     private val log: (String) -> Unit,
+    private val checkCancelled: () -> Unit = {},
     private val onDexVersion: (Int) -> Unit = {},
 ) : DexDecoder {
     override fun decodeDex(source: DexFileInputSource, mainDirectory: File) {
+        checkCancelled()
         val name = source.alias.substringAfterLast('/')
         val tmp = File.createTempFile("dex-", ".dex")
         try {
             source.write(tmp)
+            checkCancelled()
             DexVersions.readHeader(tmp)?.let(onDexVersion)
             val outDir = File(mainDirectory, smaliDirForDex(name))
             outDir.mkdirs()
             val ok = SmaliPipeline.disassemble(tmp, outDir, apiLevel)
             if (!ok) error("baksmali returned false for $name")
             log("Disassembled $name into ${outDir.name}")
-        } catch (t: Throwable) {
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
+            checkCancelled()
             log("Could not disassemble $name (${t.message}). Keeping the original dex.")
             val raw = File(mainDirectory, "dex")
             raw.mkdirs()

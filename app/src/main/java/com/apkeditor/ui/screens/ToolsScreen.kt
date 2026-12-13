@@ -2,19 +2,36 @@ package com.apkeditor.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.Compare
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -24,8 +41,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
+import com.apkeditor.ui.Field
+import com.apkeditor.ui.ScreenHeader
+import com.apkeditor.ui.pageGutter
+import com.apkeditor.ui.theme.Space
+import com.apkeditor.work.RecoveryScan
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.apkeditor.core.formatSize
@@ -53,21 +78,29 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-private val tools = listOf(
-    "analyze" to "Analyze a package",
-    "compare" to "Compare two packages",
-    "patches" to "Patch recipes",
-        "native" to "Native libraries",
-        "optimize" to "Optimize a package",
-    "intents" to "Intent tester",
-    "terminal" to "Terminal",
-    "logcat" to "Logcat",
-    "processes" to "Processes",
-    "debloat" to "Optional system packages",
-    "monitor" to "Resource monitor",
-    "trash" to "Recycle bin",
-    "deep" to "Deep scan",
-    "calls" to "Calls and messages",
+private data class ToolEntry(val id: String, val name: String, val description: String, val icon: ImageVector)
+
+private val toolGroups = listOf(
+    "Recovery" to listOf(
+        ToolEntry("deep", "Deep scan", "Hidden, trashed, and lost files", Icons.Outlined.Search),
+        ToolEntry("trash", "Recycle bin", "Deleted projects and quick storage scan", Icons.Outlined.Delete),
+        ToolEntry("calls", "Calls and messages", "Preview and back up available records", Icons.Outlined.Phone),
+    ),
+    "APK workbench" to listOf(
+        ToolEntry("analyze", "Analyze a package", "Manifest, signatures, and permissions", Icons.Outlined.Analytics),
+        ToolEntry("compare", "Compare two packages", "Compare files and manifest changes", Icons.Outlined.Compare),
+        ToolEntry("patches", "Patch recipes", "Review and apply saved changes", Icons.Outlined.Build),
+        ToolEntry("native", "Native libraries", "Inspect included native binaries", Icons.Outlined.Memory),
+        ToolEntry("optimize", "Optimize a package", "Choose architectures and align files", Icons.Outlined.Tune),
+    ),
+    "Device" to listOf(
+        ToolEntry("monitor", "Resource monitor", "Memory, CPU, and network usage", Icons.Outlined.Speed),
+        ToolEntry("intents", "Intent tester", "Open a component or send an intent", Icons.Outlined.FolderOpen),
+        ToolEntry("terminal", "Terminal", "Run a command through Shizuku or root", Icons.Outlined.Terminal),
+        ToolEntry("logcat", "Logcat", "View recent Android logs", Icons.Outlined.Terminal),
+        ToolEntry("processes", "Processes", "List processes on this device", Icons.Outlined.Memory),
+        ToolEntry("debloat", "Optional system packages", "Inspect optional preinstalled apps", Icons.Outlined.Tune),
+    ),
 )
 
 private val optionalPackages = listOf(
@@ -82,40 +115,72 @@ private val optionalPackages = listOf(
 )
 
 @Composable
-fun ToolsScreen(wide: Boolean) {
-    var selected by remember { mutableStateOf("") }
-    if (!wide) {
-        if (selected.isBlank()) {
-            Column(Modifier.fillMaxSize()) {
-                com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter()).padding(bottom = com.apkeditor.ui.theme.Space.x8)) {
-                    Panel(Modifier.padding(top = com.apkeditor.ui.theme.Space.x4)) {
-                        tools.forEachIndexed { index, tool ->
-                            if (index > 0) Hairline()
-                            QuietRow(tool.second, onClick = { selected = tool.first })
-                        }
-                    }
-                }
+fun ToolsScreen(wide: Boolean, initialTool: String = "") {
+    var selected by rememberSaveable(initialTool) { mutableStateOf(initialTool) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val deep by rememberRecoveryWork(RecoveryScan.Deep)
+    val quick by rememberRecoveryWork(RecoveryScan.Quick)
+    val running = buildSet {
+        if (deep?.state?.isFinished == false) add("deep")
+        if (quick?.state?.isFinished == false) add("trash")
+    }
+    BackHandler(enabled = selected.isNotEmpty()) { selected = "" }
+    if (selected.isBlank()) {
+        ToolsDirectory(query, { query = it }, running, onOpen = { selected = it })
+    } else if (wide) {
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(0.36f).fillMaxHeight()) {
+                ToolsDirectory(query, { query = it }, running, onOpen = { selected = it })
             }
-        } else {
-            ToolHost(selected, onBack = { selected = "" })
+            Box(Modifier.weight(0.64f).fillMaxHeight()) {
+                ToolHost(selected, onBack = { selected = "" })
+            }
         }
     } else {
-        Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(0.34f).fillMaxHeight()) {
-                com.apkeditor.ui.ScreenHeader("Tools", "Workbench")
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter())) {
-                    tools.forEach { tool ->
-                        QuietRow(tool.second, onClick = { selected = tool.first })
-                        Hairline()
-                    }
+        ToolHost(selected, onBack = { selected = "" })
+    }
+}
+
+@Composable
+internal fun ToolsDirectory(
+    query: String,
+    onQuery: (String) -> Unit,
+    running: Set<String>,
+    onOpen: (String) -> Unit,
+) {
+    val gutter = pageGutter()
+    val term = query.trim()
+    val groups = remember(term) {
+        toolGroups.map { (label, tools) ->
+            label to tools.filter { it.name.contains(term, true) || it.description.contains(term, true) || label.contains(term, true) }
+        }.filter { it.second.isNotEmpty() }
+    }
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Tools", if (running.isEmpty()) null else "${running.size} active ${if (running.size == 1) "scan" else "scans"}")
+        Field(query, onQuery, "Find a tool", Modifier.padding(horizontal = gutter, vertical = Space.x3),
+            clearable = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = {})
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val columns = if (maxWidth >= 620.dp) 2 else 1
+            LazyColumn(
+                contentPadding = PaddingValues(start = gutter, end = gutter, bottom = Space.x8),
+                verticalArrangement = Arrangement.spacedBy(Space.x2),
+            ) {
+                if (groups.isEmpty()) item {
+                    com.apkeditor.ui.EmptyState("No matching tools", "Try a tool name or search for recovery, APK, or device.", Icons.Outlined.Search)
                 }
-            }
-            Box(Modifier.weight(0.66f).fillMaxHeight()) {
-                if (selected.isBlank()) {
-                    com.apkeditor.ui.EmptyState("Choose a tool", "The list on the left is every tool. Wide screens keep the list and the tool together.", Icons.Outlined.Build)
-                } else {
-                    ToolHost(selected, onBack = null)
+                groups.forEach { (label, entries) ->
+                    item { SectionLabel(label) }
+                    items(entries.chunked(columns)) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                            row.forEach { tool ->
+                                Panel(Modifier.weight(1f)) {
+                                    QuietRow(tool.name, tool.description, tool.icon, trailing = if (tool.id in running) "Scanning" else null,
+                                        onClick = { onOpen(tool.id) })
+                                }
+                            }
+                            if (row.size < columns) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -130,7 +195,7 @@ private fun ToolHost(id: String, onBack: (() -> Unit)?) {
         "deep" -> DeepScanTool(onBack)
         "calls" -> CallsTool(onBack)
         else -> Column(Modifier.fillMaxSize()) {
-            com.apkeditor.ui.ScreenHeader(tools.firstOrNull { it.first == id }?.second ?: "Tool", onBack = onBack)
+            com.apkeditor.ui.ScreenHeader(toolGroups.asSequence().flatMap { it.second.asSequence() }.firstOrNull { it.id == id }?.name ?: "Tool", onBack = onBack)
             Column(
                 Modifier
                     .weight(1f)

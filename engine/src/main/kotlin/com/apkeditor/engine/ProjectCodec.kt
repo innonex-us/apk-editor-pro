@@ -10,7 +10,12 @@ import java.io.File
 class ProjectCodec(
     private val log: (String) -> Unit = {},
 ) {
-    fun decode(apk: File, projectDir: File) {
+    fun decode(apk: File, projectDir: File, checkCancelled: () -> Unit = {}) {
+        checkCancelled()
+        val decodeLog: (String) -> Unit = { message ->
+            checkCancelled()
+            log(message)
+        }
         if (projectDir.exists()) {
             projectDir.listFiles()?.forEach { child ->
                 if (child.name != "snapshots") child.deleteRecursively()
@@ -20,16 +25,17 @@ class ProjectCodec(
         }
         val module = ApkModule.loadApkFile(apk)
         try {
-            module.setAPKLogger(logger())
+            module.setAPKLogger(logger(decodeLog, checkCancelled))
             val api = runCatching { prepareFramework(module) }.getOrDefault(34)
             val decoder = ApkModuleXmlDecoder(module)
-            decoder.setApkLogger(logger())
+            decoder.setApkLogger(logger(decodeLog, checkCancelled))
             var dexVersion: Int? = null
-            decoder.setDexDecoder(SmaliDexDecoder(api, log) { version ->
+            decoder.setDexDecoder(SmaliDexDecoder(api, decodeLog, checkCancelled) { version ->
                 dexVersion = maxOf(dexVersion ?: version, version)
             })
-            log("Decoding ${apk.name}")
+            decodeLog("Decoding ${apk.name}")
             decoder.decode(projectDir)
+            checkCancelled()
             File(projectDir, "signatures").deleteRecursively()
             stripSignatureFiles(File(projectDir, "root"))
             val manifest = File(projectDir, "AndroidManifest.xml")
@@ -43,7 +49,7 @@ class ProjectCodec(
                     .apply { dexVersion?.let { put("dexVersion", it) } },
             )
             ManifestRecovery.captureOriginal(projectDir)
-            log("Project ready at ${projectDir.name}")
+            decodeLog("Decoded project files")
         } finally {
             module.close()
         }
@@ -102,12 +108,12 @@ class ProjectCodec(
         return requested ?: framework
     }
 
-    private fun logger() = object : APKLogger {
-        override fun logMessage(msg: String) = log(msg)
+    private fun logger(write: (String) -> Unit = log, checkCancelled: () -> Unit = {}) = object : APKLogger {
+        override fun logMessage(msg: String) = write(msg)
         override fun logError(msg: String?, tr: Throwable?) {
-            log(listOfNotNull(msg, tr?.message).joinToString(": "))
+            write(listOfNotNull(msg, tr?.message).joinToString(": "))
         }
-        override fun logVerbose(msg: String) = Unit
+        override fun logVerbose(msg: String) = checkCancelled()
     }
 }
 

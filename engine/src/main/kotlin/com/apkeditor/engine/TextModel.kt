@@ -223,6 +223,6 @@ object ProjectFiles {
             val keep = hits.flatMap { ancestors(it) + it }.toSet()
             nodes.filter { it.path in keep }
         }
-        return base.filter { node -> ancestors(node.path).none { it in collapsed } }
+        return if (query.isBlank()) base.filter { node -> ancestors(node.path).none { it in collapsed } } else base
     }
 }

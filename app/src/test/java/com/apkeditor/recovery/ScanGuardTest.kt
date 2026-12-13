@@ -62,6 +62,17 @@ class ScanGuardTest {
         assertTrue(hits.isEmpty())
     }
 
+    @Test
+    fun deepScanPublishesEachResultBeforeTheScanFinishes() {
+        val root = temporary.newFolder()
+        write(root, ".first.pdf")
+        write(root, ".second.pdf")
+        val published = mutableListOf<CarveHit>()
+        val hits = DeepScan.scanDirectory(root, cancel = { published.isNotEmpty() }, onHit = published::add) { _, _, _ -> }
+        assertEquals(1, published.size)
+        assertEquals(published, hits)
+    }
+
     private fun write(root: File, relative: String): File = File(root, relative).apply {
         parentFile!!.mkdirs()
         writeText("%PDF-1.7")

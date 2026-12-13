@@ -85,6 +85,9 @@ class TextModelTest {
         assertTrue(res.children >= 1)
         val so = nodes.first { it.path.endsWith(".so") }
         assertEquals(3L, so.size)
+        val collapsed = setOf("smali", "smali/com")
+        assertFalse(ProjectFiles.visible(nodes, collapsed, "").any { it.path.endsWith("/A.smali") })
+        assertTrue(ProjectFiles.visible(nodes, collapsed, "A.smali").any { it.path.endsWith("/A.smali") })
         root.deleteRecursively()
     }
 }

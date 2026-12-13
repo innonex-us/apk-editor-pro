@@ -1,5 +1,6 @@
 package com.apkeditor
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,12 +50,25 @@ import com.apkeditor.work.UpdateCenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    companion object { const val OPEN_TOOL = "com.apkeditor.open_tool" }
+
+    private val requestedTool = MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requestedTool.value = intent.getStringExtra(OPEN_TOOL)
+        intent.removeExtra(OPEN_TOOL)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedTool.value = intent.getStringExtra(OPEN_TOOL)
+        intent.removeExtra(OPEN_TOOL)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
@@ -66,15 +81,22 @@ class MainActivity : ComponentActivity() {
                 UpdateCenter.schedule(context, settings.periodicUpdates)
             }
             ApkEditorTheme(settings.theme, settings.dynamicColor) {
-                AppRoot(settings)
+                val tool by requestedTool.collectAsState()
+                AppRoot(settings, tool) { requestedTool.value = null }
             }
         }
     }
 }
 
 @Composable
-private fun AppRoot(settings: SettingsSnapshot) {
+private fun AppRoot(settings: SettingsSnapshot, tool: String?, onToolOpened: () -> Unit) {
     val nav = rememberNavController()
+    LaunchedEffect(tool) {
+        if (tool == "deep" || tool == "trash") {
+            nav.navigate("recovery/$tool")
+            onToolOpened()
+        }
+    }
     val wide = rememberWidthClass() != com.apkeditor.ui.WidthClass.Compact
     val backStack by nav.currentBackStackEntryAsState()
     val pattern = backStack?.destination?.route.orEmpty()
@@ -82,7 +104,7 @@ private fun AppRoot(settings: SettingsSnapshot) {
         pattern.startsWith("edit") || pattern.startsWith("project/") || pattern.startsWith("project{") -> "projects"
         pattern.startsWith("projects") -> "projects"
         pattern.startsWith("quick") || pattern.startsWith("apps") || pattern.startsWith("import") -> "apps"
-        pattern.startsWith("tools") -> "tools"
+        pattern.startsWith("tools") || pattern.startsWith("recovery/") -> "tools"
         pattern.startsWith("settings") -> "settings"
         else -> "home"
     }
@@ -136,13 +158,13 @@ private fun AppRoot(settings: SettingsSnapshot) {
                 )
             }
             composable("apps") { AppsScreen(wide) { path -> nav.navigate("quick?path=${Uri.encode(path)}") } }
-            composable("projects") { ProjectsScreen(wide) { nav.navigate("project/$it") } }
+            composable("projects") { ProjectsScreen(wide, onJob = { nav.navigate("job/$it") }) { nav.navigate("project/$it") } }
             composable("project/{id}") { entry ->
                 ProjectScreen(entry.arguments?.getString("id").orEmpty(), wide, onEdit = { id, path ->
                     nav.navigate("edit/$id?path=${Uri.encode(path)}")
-                }, onJob = { nav.navigate("job/$it") }, onAssistant = {
-                    nav.navigate("assistant?project=${entry.arguments?.getString("id").orEmpty()}")
-                })
+                }, onJob = { nav.navigate("job/$it") }, onAssistant = { path ->
+                    nav.navigate("assistant?project=${entry.arguments?.getString("id").orEmpty()}&file=${Uri.encode(path.orEmpty())}")
+                }, onBack = { nav.popBackStack() })
             }
             composable(
                 "edit/{id}?path={path}",
@@ -160,6 +182,9 @@ private fun AppRoot(settings: SettingsSnapshot) {
                 QuickScreen(Uri.decode(entry.arguments?.getString("path").orEmpty()), wide) { nav.navigate("job/$it") }
             }
             composable("tools") { ToolsScreen(wide) }
+            composable("recovery/{tool}", arguments = listOf(navArgument("tool") { type = NavType.StringType })) { entry ->
+                ToolsScreen(wide, entry.arguments?.getString("tool").orEmpty())
+            }
             composable(
                 "assistant?project={project}&file={file}",
                 arguments = listOf(
@@ -168,10 +193,16 @@ private fun AppRoot(settings: SettingsSnapshot) {
                 ),
             ) { entry ->
                 val project = entry.arguments?.getString("project").orEmpty().ifBlank { null }
-                ChatScreen(project, Uri.decode(entry.arguments?.getString("file").orEmpty()), onBack = { nav.popBackStack() }) { nav.navigate("job/$it") }
+                ChatScreen(project, Uri.decode(entry.arguments?.getString("file").orEmpty()),
+                    onBack = { nav.popBackStack() }, onSettings = { nav.navigate("settings") },
+                    onOpenFile = if (project == null) null else ({ path -> nav.navigate("edit/$project?path=${Uri.encode(path)}") }),
+                ) { nav.navigate("job/$it") }
             }
             composable("settings") { SettingsScreen(settings) }
-            composable("job/{id}") { com.apkeditor.ui.screens.JobScreen(entryId = it.arguments?.getString("id").orEmpty()) { id -> nav.navigate("project/$id") } }
+            composable("job/{id}") { entry ->
+                com.apkeditor.ui.screens.JobScreen(entryId = entry.arguments?.getString("id").orEmpty(),
+                    onBack = { nav.popBackStack() }, onProject = { id -> nav.navigate("project/$id") })
+            }
         }
     }
     if (palette) {
@@ -204,9 +235,4 @@ private fun copyUri(context: android.content.Context, uri: Uri): File {
     } finally {
         temporary.delete()
     }
-}
-
-@Composable
-private fun JobScreen(entryId: String, onProject: (String) -> Unit) {
-    com.apkeditor.ui.screens.JobScreen(entryId, onProject)
 }

@@ -152,6 +152,23 @@ class RoundTripTest {
     }
 
     @Test
+    fun cancelledDecodeDoesNotTouchExistingProject() {
+        val root = kotlin.io.path.createTempDirectory("cancelled-decode-").toFile()
+        try {
+            val workspace = File(root, "workspace").apply { mkdirs() }
+            val original = File(workspace, "notes.txt").apply { writeText("keep this") }
+            assertFailsWith<java.util.concurrent.CancellationException> {
+                ProjectCodec().decode(File(root, "unused.apk"), workspace) {
+                    throw java.util.concurrent.CancellationException("Stopped")
+                }
+            }
+            assertEquals("keep this", original.readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun versionCompare() {
         assertTrue(Versions.isNewer("v1.2.0", "1.0.0"))
         assertTrue(!Versions.isNewer("1.0.0", "1.0.0"))

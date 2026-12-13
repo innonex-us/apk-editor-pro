@@ -1,7 +1,14 @@
 package com.apkeditor.ui.screens
 
 import android.content.Intent
+import androidx.work.WorkManager
+import com.apkeditor.work.RecoveryScan
+import com.apkeditor.work.startRecoveryScan
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +33,6 @@ import com.apkeditor.core.graph
 import com.apkeditor.monitor.ResourceMonitor
 import com.apkeditor.monitor.UsageRow
 import com.apkeditor.recovery.ScanHit
-import com.apkeditor.recovery.StorageScan
 import com.apkeditor.recovery.Trash
 import com.apkeditor.recovery.TrashItem
 import com.apkeditor.ui.EmptyState
@@ -167,40 +173,52 @@ fun TrashBody(
     accessState: String = "",
     needsGrant: Boolean = false,
     scanning: Boolean = false,
+    scanStatus: ScanStatus? = null,
+    onStopScan: (() -> Unit)? = null,
 ) {
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Recycle bin", "Items this app deletes stay here, then purge after 14 days", onBack = onBack)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
-            Box(Modifier.padding(top = Space.x3)) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = gutter, end = gutter, top = Space.x3, bottom = Space.x8),
+            verticalArrangement = Arrangement.spacedBy(Space.x2),
+        ) {
+            item {
                 ScanPanel(
-                    ScanStatus(if (scanning) "Scanning storage" else "Quick scan", listOf(note, accessState.takeIf { needsGrant }.orEmpty()).filter { it.isNotBlank() }.joinToString(" ")),
+                    scanStatus ?: ScanStatus(if (scanning) "Scanning storage" else "Quick scan", note),
                     scanning,
                 ) {
-                    if (needsGrant && !scanning) QuietButton("Grant storage access", onClick = onGrantFiles)
+                    if (needsGrant && !scanning) {
+                        if (accessState.isNotBlank()) Text(accessState, style = MaterialTheme.typography.bodySmall)
+                        QuietButton("Grant storage access", onClick = onGrantFiles)
+                    }
+                    if (scanning && onStopScan != null) QuietButton("Stop scan", onClick = onStopScan)
                     if (!scanning) PrimaryButton("Start quick scan", onClick = onScan)
                 }
             }
-            SectionLabel("Bin")
+            item { SectionLabel("Bin") }
             if (items.isEmpty()) {
-                Panel { EmptyState("Bin is empty", "Deleting a project moves it here. Files other apps already removed are not in this bin.", Icons.Outlined.Delete) }
+                item {
+                    Panel { QuietRow("Bin is empty", "Projects and files moved here stay for 14 days.", Icons.Outlined.Delete) }
+                }
             } else {
-                Panel {
-                    items.forEachIndexed { index, item ->
-                        if (index > 0) Hairline()
+                items(items, key = { "bin-${it.id}" }) { item ->
+                    Panel {
                         QuietRow(item.name, item.note, trailing = formatSize(item.bytes), onClick = { onRestore(item.id) })
+                        Hairline()
                         QuietRow("Delete permanently", item.originalPath, onClick = { onPurge(item.id) })
                     }
                 }
             }
-            SectionLabel("Scan candidates")
+            item { SectionLabel(if (scanning) "Live candidates" else "Scan candidates") }
             if (hits.isEmpty()) {
-                Text("No candidates yet.", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = Space.x2))
+                item { Text(if (scanning) "Looking for files…" else "No candidates yet.", style = MaterialTheme.typography.bodyMedium) }
             } else {
-                Panel(Modifier.padding(top = Space.x2)) {
-                    hits.forEachIndexed { index, hit ->
-                        if (index > 0) Hairline()
-                        QuietRow(File(hit.path).name, "${hit.reason}  ·  ${hit.source}", trailing = if (hit.bytes > 0) formatSize(hit.bytes) else "", onClick = { onRecover(hit.path) })
+                items(hits, key = { it.path }) { hit ->
+                    Panel {
+                        QuietRow(File(hit.path).name, "${hit.reason}  ·  ${hit.source}",
+                            trailing = if (hit.bytes > 0) formatSize(hit.bytes) else "", onClick = { onRecover(hit.path) })
                     }
                 }
             }
@@ -214,10 +232,13 @@ fun TrashTool(onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val trash = remember { Trash(context) }
     var items by remember { mutableStateOf(emptyList<TrashItem>()) }
-    var hits by remember { mutableStateOf<List<ScanHit>>(emptyList()) }
-    var note by remember { mutableStateOf("Looks for temporary files and trash items in common folders.") }
+    val work by rememberRecoveryWork(RecoveryScan.Quick)
+    val results by rememberRecoveryResults(work)
+    val hits = results.quick.filterNot { hit -> items.any { it.originalPath == hit.path } }
+    val ready = ScanStatus("Quick scan", "Looks for temporary files and trash items in common folders.")
+    val status = work.recoveryStatus(ready, hits.size)
+    val scanning = work?.state?.isFinished == false
     var storage by remember { mutableStateOf(Access.canReadSharedStorage(context)) }
-    var scanning by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<ScanHit?>(null) }
     val grant = rememberStorageGrant { storage = Access.canReadSharedStorage(context) }
@@ -228,7 +249,7 @@ fun TrashTool(onBack: (() -> Unit)? = null) {
         refresh()
     }
     com.apkeditor.ui.OnResume { storage = Access.canReadSharedStorage(context) }
-    TrashBody(items, hits, note, onRestore = { id ->
+    TrashBody(items, hits, ready.detail, onRestore = { id ->
         scope.launch(Dispatchers.IO) {
             val result = runCatching { trash.restore(id) }
             withContext(Dispatchers.Main) {
@@ -252,25 +273,10 @@ fun TrashTool(onBack: (() -> Unit)? = null) {
             context.graph().ui.show("Grant storage access to start a quick scan.")
             return@start
         }
-        scanning = true
-        scope.launch {
-            try {
-                hits = withContext(Dispatchers.IO) {
-                    val visible = StorageScan.scanVisible(context)
-                    val rooted = StorageScan.scanRoot(elevation)
-                    (visible + rooted).distinctBy { it.path }.take(200)
-                }
-                note = if (hits.isEmpty()) "No scan candidates found." else "${hits.size} candidates found. Tap a result to preview it."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                note = failure.message ?: "Quick scan failed."
-            } finally {
-                scanning = false
-            }
-        }
+        startRecoveryScan(context, RecoveryScan.Quick)
     }, onGrantFiles = grant, onRecover = { path -> selected = hits.firstOrNull { it.path == path } },
-        onBack = onBack, accessState = Access.storageState(context), needsGrant = !storage, scanning = scanning)
+        onBack = onBack, accessState = Access.storageState(context), needsGrant = !storage, scanning = scanning, scanStatus = status,
+        onStopScan = { WorkManager.getInstance(context).cancelUniqueWork(RecoveryScan.Quick.workName) })
 
     selected?.let { hit ->
         val file = File(hit.path)
@@ -284,7 +290,6 @@ fun TrashTool(onBack: (() -> Unit)? = null) {
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) { trash.archive(file, "Recovered candidate") }
-                        hits = hits.filterNot { it.path == hit.path }
                         refresh()
                         selected = null
                         context.graph().ui.show("Moved into the bin")
