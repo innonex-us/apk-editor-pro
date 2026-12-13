@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1
+
+- Organized project file tree with folders-first sorting, chevrons, and per-extension icons.
+- Per-app resource monitor for data, memory, CPU, and screen time with usage-access and Shizuku/root tiers.
+- File and folder recovery: recycle bin, storage scan, and best-effort root carve.
+- Call log and SMS backup, export, restore, daily auto-backup, and labeled root carve.
+- Reworked Settings and in-app feedback snackbars; lower memory and CPU use.
+- Fixed CI and release builds (Java 21, SDK setup).
+
 ## 1.0.0
 
 - On-device APK decode, smali edit, resource rebuild, zipalign, and v1/v2/v3 signing.
