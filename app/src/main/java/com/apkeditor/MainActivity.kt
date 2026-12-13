@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,7 +98,11 @@ private fun AppRoot(settings: SettingsSnapshot) {
         }
     }
     val fade = tween<Float>(180)
-    AppScaffold(selected = route, onNavigate = { dest -> nav.navigate(dest) { launchSingleTop = true } }) {
+    val snacks = androidx.compose.runtime.remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        context.graph().ui.messages.collect { snacks.showSnackbar(it) }
+    }
+    AppScaffold(selected = route, onNavigate = { dest -> nav.navigate(dest) { launchSingleTop = true } }, snackbarHostState = snacks) {
         NavHost(
             navController = nav,
             startDestination = "home",

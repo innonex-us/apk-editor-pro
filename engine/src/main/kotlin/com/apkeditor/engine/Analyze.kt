@@ -165,26 +165,28 @@ object Analyzer {
                 val interesting = lower.endsWith(".dex") || lower.endsWith(".xml") || lower.endsWith(".json") ||
                     lower.endsWith(".txt") || lower.endsWith(".properties") || lower == "androidmanifest.xml"
                 if (!interesting) return@forEach
-                val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                sb.append(asciiStrings(bytes))
+                zip.getInputStream(entry).buffered().use { input -> appendAscii(input, sb) }
                 if (sb.length > 1_500_000) return@use
             }
         }
         return sb.toString()
     }
 
-    private fun asciiStrings(bytes: ByteArray): String {
-        val sb = StringBuilder()
+    private fun appendAscii(input: java.io.InputStream, sb: StringBuilder) {
+        val buf = ByteArray(8192)
         val cur = StringBuilder()
-        for (b in bytes) {
-            val c = b.toInt() and 0xff
-            if (c in 32..126) cur.append(c.toChar()) else if (cur.length >= 8) {
-                sb.append(cur).append('\n')
-                cur.clear()
-            } else cur.clear()
+        while (sb.length < 1_500_000) {
+            val n = input.read(buf)
+            if (n < 0) break
+            for (i in 0 until n) {
+                val c = buf[i].toInt() and 0xff
+                if (c in 32..126) cur.append(c.toChar()) else if (cur.length >= 8) {
+                    sb.append(cur).append('\n')
+                    cur.clear()
+                } else cur.clear()
+            }
         }
-        if (cur.length >= 8) sb.append(cur).append('\n')
-        return sb.toString()
+        if (cur.length >= 8 && sb.length < 1_500_000) sb.append(cur).append('\n')
     }
 
     private fun findSecrets(apk: File, blob: String): List<SecretHit> {
@@ -258,14 +260,27 @@ object ApkCompare {
             val rDir = File(tmp, "r")
             disassembleAll(left, lDir)
             disassembleAll(right, rDir)
-            val lFiles = lDir.walkTopDown().filter { it.extension == "smali" }.associate { it.relativeTo(lDir).path to it.readText().hashCode() }
-            val rFiles = rDir.walkTopDown().filter { it.extension == "smali" }.associate { it.relativeTo(rDir).path to it.readText().hashCode() }
+            val lFiles = lDir.walkTopDown().filter { it.extension == "smali" }.associate { it.relativeTo(lDir).path to hashFile(it) }
+            val rFiles = rDir.walkTopDown().filter { it.extension == "smali" }.associate { it.relativeTo(rDir).path to hashFile(it) }
             ((lFiles.keys + rFiles.keys)).filter { lFiles[it] != rFiles[it] }.sorted().take(200)
         } catch (t: Throwable) {
             listOf("Smali diff stopped: ${t.message}")
         } finally {
             tmp.deleteRecursively()
         }
+    }
+
+    private fun hashFile(file: File): Int {
+        val crc = java.util.zip.CRC32()
+        file.inputStream().buffered().use { input ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                crc.update(buf, 0, n)
+            }
+        }
+        return crc.value.toInt()
     }
 
     private fun disassembleAll(apk: File, out: File) {
@@ -288,10 +303,17 @@ object NativeLibs {
             zip.entries().asSequence()
                 .filter { !it.isDirectory && it.name.startsWith("lib/") && it.name.endsWith(".so") }
                 .forEach { entry ->
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
                     val abi = entry.name.split('/').getOrNull(1) ?: "?"
-                    val parsed = Elf.symbols(bytes)
-                    libs += NativeLib(entry.name, abi, entry.size, parsed.first, parsed.second)
+                    val temp = File.createTempFile("elf-", ".so")
+                    try {
+                        zip.getInputStream(entry).buffered().use { input ->
+                            temp.outputStream().buffered().use { output -> input.copyTo(output) }
+                        }
+                        val parsed = java.io.RandomAccessFile(temp, "r").use { Elf.symbols(it) }
+                        libs += NativeLib(entry.name, abi, entry.size, parsed.first, parsed.second)
+                    } finally {
+                        temp.delete()
+                    }
                 }
         }
         return libs.sortedWith(compareBy({ it.abi }, { it.path }))
@@ -300,31 +322,72 @@ object NativeLibs {
 
 object Elf {
     fun symbols(bytes: ByteArray): Pair<List<ElfSymbol>, String?> {
-        if (bytes.size < 64 || bytes[0] != 0x7f.toByte() || bytes[1] != 'E'.code.toByte()) {
+        val file = File.createTempFile("elf-", ".bin")
+        return try {
+            file.writeBytes(bytes)
+            java.io.RandomAccessFile(file, "r").use { symbols(it) }
+        } finally {
+            file.delete()
+        }
+    }
+
+    fun symbols(raf: java.io.RandomAccessFile): Pair<List<ElfSymbol>, String?> {
+        if (raf.length() < 64) return emptyList<ElfSymbol>() to "Not an ELF file"
+        val magic = ByteArray(4)
+        raf.seek(0)
+        raf.readFully(magic)
+        if (magic[0] != 0x7f.toByte() || magic[1] != 'E'.code.toByte()) {
             return emptyList<ElfSymbol>() to "Not an ELF file"
         }
+        val head = ByteArray(64)
+        raf.seek(0)
+        raf.readFully(head)
+        return symbols(head, raf)
+    }
+
+    private fun symbols(bytes: ByteArray, raf: java.io.RandomAccessFile): Pair<List<ElfSymbol>, String?> {
         return try {
             val elf64 = bytes[4].toInt() == 2
             val little = bytes[5].toInt() == 1
-            fun u16(at: Int) = read(bytes, at, 2, little).toInt()
-            fun u32(at: Int) = read(bytes, at, 4, little)
-            fun uOff(at: Int) = read(bytes, at, if (elf64) 8 else 4, little)
-            val shOff = uOff(if (elf64) 40 else 32).toInt()
-            val shEnt = u16(if (elf64) 58 else 46)
-            val shNum = u16(if (elf64) 60 else 48)
-            val shStr = u16(if (elf64) 62 else 50)
+            val limit = raf.length()
+            fun readAt(at: Long, size: Int): Long {
+                if (at < 0 || at >= limit) return 0
+                val buf = ByteArray(size)
+                raf.seek(at)
+                val n = raf.read(buf)
+                var value = 0L
+                for (i in 0 until size) {
+                    val b = (if (i < n) buf[i].toLong() else 0L) and 0xff
+                    value = value or (b shl (if (little) 8 * i else 8 * (size - 1 - i)))
+                }
+                return value
+            }
+            fun u16(at: Long) = readAt(at, 2).toInt()
+            fun u32(at: Long) = readAt(at, 4)
+            fun uOff(at: Long) = readAt(at, if (elf64) 8 else 4)
+            val shOff = uOff(if (elf64) 40 else 32L)
+            val shEnt = u16(if (elf64) 58 else 46L)
+            val shNum = u16(if (elf64) 60 else 48L).coerceAtMost(512)
+            val shStr = u16(if (elf64) 62 else 50L)
             if (shOff <= 0 || shNum <= 0 || shEnt <= 0) return emptyList<ElfSymbol>() to "No section headers"
+            fun cString(at: Long): String {
+                if (at < 0 || at >= limit) return ""
+                val out = ByteArray(180)
+                raf.seek(at)
+                val n = raf.read(out)
+                var end = 0
+                while (end < n && out[end] != 0.toByte()) end++
+                return out.copyOf(end).toString(Charsets.UTF_8)
+            }
             fun sectionName(index: Int): String {
-                val strOff = shOff + shStr * shEnt
-                val table = uOff(strOff + if (elf64) 24 else 16).toInt()
-                val start = table + index
-                val end = cStringEnd(bytes, start)
-                return bytes.copyOfRange(start, end.coerceAtMost(bytes.size)).toString(Charsets.UTF_8)
+                val strOff = shOff + shStr.toLong() * shEnt
+                val table = uOff(strOff + if (elf64) 24 else 16)
+                return cString(table + index)
             }
             var dynsym = -1
             var dynstr = -1
             for (i in 0 until shNum) {
-                val off = shOff + i * shEnt
+                val off = shOff + i.toLong() * shEnt
                 val nameOff = u32(off).toInt()
                 val type = u32(off + 4).toInt()
                 val name = sectionName(nameOff)
@@ -332,22 +395,21 @@ object Elf {
                 if (name == ".dynstr") dynstr = i
             }
             if (dynsym < 0 || dynstr < 0) return emptyList<ElfSymbol>() to "No dynamic symbol table"
-            val symOff = uOff(shOff + dynsym * shEnt + if (elf64) 24 else 16).toInt()
-            val symSize = uOff(shOff + dynsym * shEnt + if (elf64) 32 else 20).toInt()
+            val symBase = shOff + dynsym.toLong() * shEnt
+            val strBase = shOff + dynstr.toLong() * shEnt
+            val symOff = uOff(symBase + if (elf64) 24 else 16)
+            val symSize = uOff(symBase + if (elf64) 32 else 20)
             val ent = if (elf64) 24 else 16
-            val strOff = uOff(shOff + dynstr * shEnt + if (elf64) 24 else 16).toInt()
-            val count = (symSize / ent).coerceAtMost(400)
+            val strOff = uOff(strBase + if (elf64) 24 else 16)
+            val count = (symSize / ent).toInt().coerceAtMost(400)
             val symbols = ArrayList<ElfSymbol>()
             for (i in 0 until count) {
-                val at = symOff + i * ent
+                val at = symOff + i.toLong() * ent
                 val nameIndex = u32(at).toInt()
                 if (nameIndex <= 0) continue
-                val start = strOff + nameIndex
-                if (start >= bytes.size) continue
-                val end = cStringEnd(bytes, start)
-                val name = bytes.copyOfRange(start, end.coerceAtMost(bytes.size)).toString(Charsets.UTF_8)
+                val name = cString(strOff + nameIndex)
                 if (name.isBlank()) continue
-                val info = bytes[at + (if (elf64) 4 else 12)].toInt() and 0xff
+                val info = readAt(at + if (elf64) 4 else 12, 1).toInt() and 0xff
                 val bind = when (info shr 4) {
                     1 -> "global"
                     2 -> "weak"
@@ -360,21 +422,6 @@ object Elf {
         } catch (t: Throwable) {
             emptyList<ElfSymbol>() to (t.message ?: "ELF parse failed")
         }
-    }
-
-    private fun cStringEnd(bytes: ByteArray, start: Int): Int {
-        var i = start
-        while (i < bytes.size && bytes[i] != 0.toByte()) i++
-        return i
-    }
-
-    private fun read(bytes: ByteArray, at: Int, size: Int, little: Boolean): Long {
-        var value = 0L
-        for (i in 0 until size) {
-            val b = bytes.getOrElse(at + i) { 0 }.toLong() and 0xff
-            value = value or (b shl (if (little) 8 * i else 8 * (size - 1 - i)))
-        }
-        return value
     }
 }
 

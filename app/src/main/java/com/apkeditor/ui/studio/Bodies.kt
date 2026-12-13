@@ -13,16 +13,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -77,7 +83,14 @@ data class HomeUi(
 
 data class AppRowUi(val label: String, val packageName: String, val version: String, val size: String, val system: Boolean)
 
-data class TreeFile(val name: String, val path: String, val depth: Int, val directory: Boolean)
+data class TreeFile(
+    val name: String,
+    val path: String,
+    val depth: Int,
+    val directory: Boolean,
+    val hint: String = "",
+    val expanded: Boolean = true,
+)
 
 data class QuickUi(
     val fileName: String,
@@ -443,27 +456,43 @@ fun ProjectBody(
 }
 
 @Composable
-fun FileTree(files: List<TreeFile>, selected: String?, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+fun FileTree(
+    files: List<TreeFile>,
+    selected: String?,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onToggle: (String) -> Unit = {},
+) {
     if (files.isEmpty()) {
         EmptyState("No files", "Decode a package to fill this tree.", Icons.Outlined.AccountTree)
         return
     }
-    Column(modifier.verticalScroll(rememberScrollState())) {
-        files.forEach { file ->
+    LazyColumn(modifier) {
+        items(files, key = { it.path }) { file ->
             val active = file.path == selected
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(if (active) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable { onOpen(file.path) }
-                    .padding(start = (12 + file.depth * 14).dp, end = Space.x2, top = 8.dp, bottom = 8.dp),
+                    .clickable { if (file.directory) onToggle(file.path) else onOpen(file.path) }
+                    .padding(start = (8 + file.depth * 14).dp, end = Space.x2, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (file.directory) {
+                    Icon(
+                        if (file.expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                        contentDescription = if (file.expanded) "Collapse" else "Expand",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(16.dp),
+                    )
+                } else {
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(16.dp))
+                }
                 Icon(
-                    if (file.directory) Icons.Outlined.Folder else if (file.name.endsWith(".smali") || file.name.endsWith(".xml")) Icons.Outlined.Code else Icons.Outlined.Description,
+                    fileIcon(file),
                     contentDescription = null,
                     tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(18.dp),
+                    modifier = Modifier.padding(start = 4.dp).width(18.dp),
                 )
                 Text(
                     file.name,
@@ -473,9 +502,21 @@ fun FileTree(files: List<TreeFile>, selected: String?, onOpen: (String) -> Unit,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (file.hint.isNotBlank()) {
+                    Text(file.hint, style = MaterialTheme.typography.labelSmall.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
+}
+
+private fun fileIcon(file: TreeFile) = when {
+    file.directory -> if (file.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
+    file.name.endsWith(".xml") || file.name.endsWith(".smali") -> Icons.Outlined.Code
+    file.name.endsWith(".json") -> Icons.Outlined.DataObject
+    file.name.endsWith(".png") || file.name.endsWith(".webp") || file.name.endsWith(".jpg") -> Icons.Outlined.Image
+    file.name.endsWith(".so") || file.name.endsWith(".dex") || file.name.endsWith(".arsc") -> Icons.Outlined.Memory
+    else -> Icons.Outlined.Description
 }
 
 @Composable
@@ -635,6 +676,10 @@ fun EditorBody(
     onJava: () -> Unit,
     code: String,
     language: String,
+    wrap: Boolean = false,
+    onToggleWrap: () -> Unit = {},
+    dirty: Boolean = false,
+    onTab: (Int) -> Unit = {},
     codeSlot: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -644,12 +689,23 @@ fun EditorBody(
         ) {
             tabs.forEachIndexed { index, tab ->
                 val active = index == selectedTab
-                Column(Modifier.padding(horizontal = Space.x3, vertical = Space.x3)) {
-                    Text(
-                        tab,
-                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = Mono),
-                        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(Modifier.clickable { onTab(index) }.padding(horizontal = Space.x3, vertical = Space.x3)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (active && dirty) {
+                            Box(
+                                Modifier
+                                    .padding(end = 6.dp)
+                                    .width(6.dp)
+                                    .height(6.dp)
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
+                        Text(
+                            tab,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = Mono),
+                            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Box(
                         Modifier
                             .padding(top = 6.dp)
@@ -663,6 +719,7 @@ fun EditorBody(
             TextButtonQuiet("Undo", onUndo)
             TextButtonQuiet("Redo", onRedo)
             TextButtonQuiet("Save", onSave)
+            TextButtonQuiet(if (wrap) "Wrap on" else "Wrap", onToggleWrap)
             if (javaToggle != null) TextButtonQuiet(javaToggle, onJava)
         }
         Hairline()
@@ -689,7 +746,7 @@ fun EditorBody(
         if (codeSlot != null) {
             Box(Modifier.weight(1f).fillMaxWidth()) { codeSlot() }
         } else {
-            CodeView(code, language, Modifier.weight(1f).fillMaxWidth())
+            CodeView(code, language, Modifier.weight(1f).fillMaxWidth(), wrap)
         }
     }
 }
@@ -705,14 +762,14 @@ private fun TextButtonQuiet(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun CodeView(text: String, language: String, modifier: Modifier = Modifier) {
+fun CodeView(text: String, language: String, modifier: Modifier = Modifier, wrap: Boolean = false) {
     val palette = LocalEditorPalette.current
     val vertical = rememberScrollState()
     val horizontal = rememberScrollState()
     Column(
         modifier
             .background(MaterialTheme.colorScheme.surface)
-            .horizontalScroll(horizontal)
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(horizontal))
             .verticalScroll(vertical)
             .padding(top = Space.x2, bottom = Space.x2, end = Space.x4),
     ) {
@@ -724,7 +781,12 @@ fun CodeView(text: String, language: String, modifier: Modifier = Modifier) {
                     softWrap = false,
                     modifier = Modifier.width(40.dp),
                 )
-                Text(colorize(line, language, palette), style = CodeStyle, softWrap = false, maxLines = 1)
+                Text(
+                    colorize(line, language, palette),
+                    style = CodeStyle,
+                    softWrap = wrap,
+                    maxLines = if (wrap) Int.MAX_VALUE else 1,
+                )
             }
         }
     }
@@ -1016,110 +1078,123 @@ fun SettingsBody(
     onLines: (Boolean) -> Unit,
     wrap: Boolean,
     onWrap: (Boolean) -> Unit,
-    fontLabel: String,
-    onLarger: () -> Unit,
-    onSmaller: () -> Unit,
-    alias: String,
-    onAlias: (String) -> Unit,
-    password: String,
-    onPassword: (String) -> Unit,
+    fontSize: Float,
+    onFont: (Float) -> Unit,
+    keyStatus: String,
     onGenerate: () -> Unit,
     onImport: () -> Unit,
-    source: String,
-    owner: String,
-    onOwner: (String) -> Unit,
-    repo: String,
-    onRepo: (String) -> Unit,
-    onSaveSource: () -> Unit,
+    releaseSource: String,
     periodic: Boolean,
     onPeriodic: (Boolean) -> Unit,
     onCheck: () -> Unit,
+    accessStatus: String,
     onShizuku: () -> Unit,
     onRoot: () -> Unit,
-    hasKey: Boolean,
+    keySet: Boolean,
     apiKey: String,
     onApiKey: (String) -> Unit,
-    baseUrl: String,
-    onBaseUrl: (String) -> Unit,
-    onSaveNvidia: () -> Unit,
-    firebase: Boolean,
+    onSaveKey: () -> Unit,
+    onClearKey: () -> Unit,
+    models: List<String>,
+    model: String,
+    onModel: (String) -> Unit,
+    temperature: Float,
+    onTemperature: (Float) -> Unit,
+    maxTokens: Int,
+    onMaxTokens: (Int) -> Unit,
     crash: Boolean,
     onCrash: (Boolean) -> Unit,
     analytics: Boolean,
     onAnalytics: (Boolean) -> Unit,
-    crashLog: String,
-    status: String,
-    footer: @Composable () -> Unit = {},
+    firebaseNote: String,
+    notice: String? = null,
 ) {
     val gutter = pageGutter()
-    Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Settings", version)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x10)) {
-            SectionLabel("Appearance")
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                ThemeMode.entries.forEach { mode -> Choice(mode.name, theme == mode) { onTheme(mode) } }
+    val themes = listOf(ThemeMode.System, ThemeMode.Light, ThemeMode.Dark)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader("Settings", version)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x12)) {
+                SectionLabel("Appearance")
+                Segmented(themes.map { it.name to (theme == it) }) { name ->
+                    onTheme(ThemeMode.valueOf(name))
+                }
+                Panel(Modifier.padding(top = Space.x3)) { ToggleRow("Dynamic color", dynamic, onDynamic) }
+                SectionLabel("Editor")
+                Panel {
+                    ToggleRow("Line numbers", lineNumbers, onLines)
+                    Hairline()
+                    ToggleRow("Word wrap", wrap, onWrap)
+                }
+                Text("Type size ${fontSize.toInt()}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = Space.x3))
+                androidx.compose.material3.Slider(
+                    value = fontSize,
+                    onValueChange = onFont,
+                    valueRange = 11f..22f,
+                    steps = 10,
+                )
+                SectionLabel("Updates")
+                Text(releaseSource, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    QuietButton("Check now", onClick = onCheck)
+                }
+                Panel(Modifier.padding(top = Space.x3)) { ToggleRow("Daily check", periodic, onPeriodic) }
+                SectionLabel("Signing key")
+                Text(keyStatus, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    QuietButton("Generate key", onClick = onGenerate)
+                    QuietButton("Import key", onClick = onImport)
+                }
+                SectionLabel("Access")
+                Text(accessStatus, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    QuietButton("Request Shizuku", onClick = onShizuku)
+                    QuietButton("Request root", onClick = onRoot)
+                }
+                SectionLabel("NVIDIA")
+                Text(
+                    if (keySet) "Key saved" else "No key set",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Field(apiKey, onApiKey, "API key", Modifier.padding(top = Space.x3), masked = true)
+                Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    PrimaryButton("Save", onClick = onSaveKey)
+                    QuietButton("Clear key", onClick = onClearKey)
+                }
+                Text("Model", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.x4))
+                Column(Modifier.padding(top = Space.x2), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    models.forEach { id ->
+                        Choice(id.substringAfterLast('/'), model == id) { onModel(id) }
+                    }
+                }
+                Text("Temperature ${"%.1f".format(temperature)}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = Space.x4))
+                androidx.compose.material3.Slider(
+                    value = temperature,
+                    onValueChange = onTemperature,
+                    valueRange = 0f..1.5f,
+                    steps = 14,
+                )
+                Text("Max tokens $maxTokens", style = MaterialTheme.typography.bodyMedium)
+                androidx.compose.material3.Slider(
+                    value = maxTokens.toFloat(),
+                    onValueChange = { onMaxTokens(it.toInt()) },
+                    valueRange = 256f..8192f,
+                    steps = 30,
+                )
+                SectionLabel("Diagnostics")
+                Text(firebaseNote, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Panel(Modifier.padding(top = Space.x3)) {
+                    ToggleRow("Send crash reports", crash, onCrash)
+                    Hairline()
+                    ToggleRow("Usage analytics", analytics, onAnalytics)
+                }
             }
-            Panel(Modifier.padding(top = Space.x3)) { ToggleRow("Dynamic color", dynamic, onDynamic) }
-            SectionLabel("Editor")
-            Panel {
-                ToggleRow("Line numbers", lineNumbers, onLines)
-                Hairline()
-                ToggleRow("Word wrap", wrap, onWrap)
-            }
-            Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                QuietButton(fontLabel, onClick = onLarger)
-                QuietButton("Smaller type", onClick = onSmaller)
-            }
-            SectionLabel("Signing key")
-            Field(alias, onAlias, "Alias")
-            Field(password, onPassword, "Password", Modifier.padding(top = Space.x3))
-            Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                PrimaryButton("Generate", onClick = onGenerate)
-                QuietButton("Import", onClick = onImport)
-            }
-            SectionLabel("Updates")
-            Text(source, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Field(owner, onOwner, "GitHub owner", Modifier.padding(top = Space.x3))
-            Field(repo, onRepo, "Repository", Modifier.padding(top = Space.x3))
-            Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                QuietButton("Save source", onClick = onSaveSource)
-                QuietButton("Check now", onClick = onCheck)
-            }
-            Panel(Modifier.padding(top = Space.x3)) { ToggleRow("Daily check", periodic, onPeriodic) }
-            SectionLabel("Access")
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                QuietButton("Request Shizuku", onClick = onShizuku)
-                QuietButton("Request root", onClick = onRoot)
-            }
-            SectionLabel("NVIDIA assistant")
-            Text(
-                if (hasKey) "A key is saved on this device." else "No API key saved.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Field(apiKey, onApiKey, "NVIDIA API key", Modifier.padding(top = Space.x3))
-            Field(baseUrl, onBaseUrl, "API base URL", Modifier.padding(top = Space.x3))
-            PrimaryButton("Save NVIDIA settings", Modifier.padding(top = Space.x3), onSaveNvidia)
-            SectionLabel("Diagnostics")
-            Text(
-                if (firebase) "Firebase is configured." else "Firebase is not configured. Crash reports stay on this device until app/google-services.json is added.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Panel(Modifier.padding(top = Space.x3)) {
-                ToggleRow("Send crash reports", crash, onCrash)
-                Hairline()
-                ToggleRow("Usage analytics", analytics, onAnalytics)
-            }
-            Text(
-                "Analytics stays off until you turn it on. It records feature names only.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = Space.x2),
-            )
-            if (crashLog.isNotBlank()) MonoBlock(crashLog, Modifier.padding(top = Space.x3))
-            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = Space.x4))
-            footer()
+        }
+        if (!notice.isNullOrBlank()) {
+            androidx.compose.material3.Snackbar(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(Space.x4),
+            ) { Text(notice) }
         }
     }
 }

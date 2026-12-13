@@ -17,6 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +52,7 @@ fun ProjectsScreen(wide: Boolean, onOpen: (String) -> Unit) {
                 TextButton(onClick = {
                     context.graph().projects.remove(project.id)
                     items = context.graph().projects.list()
+                    context.graph().ui.show("Project removed")
                 }) { Text("Remove") }
                 Hairline()
             }
@@ -61,14 +65,24 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
     val context = LocalContext.current
     val dir = remember(id) { File(context.filesDir, "projects/$id") }
     var query by remember { mutableStateOf("") }
+    var debounced by remember { mutableStateOf("") }
     var files by remember { mutableStateOf<List<File>>(emptyList()) }
     var note by remember { mutableStateOf("") }
-    LaunchedEffect(id, query) {
-        files = dir.walkTopDown().filter { file ->
-            file.isFile && "snapshots" !in file.path && "build-dex" !in file.path &&
-                file.name !in setOf("apkeditor.json", "archive-info.json", "uncompressed-files.json", "path-map.json") &&
-                (query.isBlank() || file.name.contains(query, true))
-        }.take(400).toList()
+    LaunchedEffect(query) {
+        delay(200)
+        debounced = query
+    }
+    LaunchedEffect(id, debounced) {
+        files = withContext(Dispatchers.IO) {
+            if (!dir.isDirectory) return@withContext emptyList()
+            dir.walkTopDown().onEnter { folder ->
+                val rel = if (folder == dir) "" else folder.relativeTo(dir).path
+                "snapshots" !in rel && "build-dex" !in rel
+            }.filter { file ->
+                file.isFile && file.name !in setOf("apkeditor.json", "archive-info.json", "uncompressed-files.json", "path-map.json") &&
+                    (debounced.isBlank() || file.name.contains(debounced, true))
+            }.take(800).toList()
+        }
     }
     var editor by remember { mutableStateOf<String?>(null) }
     if (editor != null) {
@@ -101,7 +115,10 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
             WorkManager.getInstance(context).enqueue(request)
             onJob(request.id)
         },
-        onSnapshot = { Snapshots.take(dir, note.ifBlank { "Manual snapshot" }) },
+        onSnapshot = {
+            Snapshots.take(dir, note.ifBlank { "Manual snapshot" })
+            context.graph().ui.show("Snapshot taken")
+        },
         onKind = { kind ->
             when (kind) {
                 "files" -> editor = null
@@ -111,7 +128,12 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
         },
         onAssistant = onAssistant,
         snapshots = snaps.take(6).map { it.name },
-        onRestore = { name -> snaps.firstOrNull { it.name == name }?.let { Snapshots.restore(dir, it) } },
+        onRestore = { name ->
+            snaps.firstOrNull { it.name == name }?.let {
+                Snapshots.restore(dir, it)
+                context.graph().ui.show("Snapshot restored")
+            }
+        },
     )
 }
 
@@ -127,6 +149,13 @@ fun JobScreen(entryId: String, onProject: (String) -> Unit) {
         File(context.filesDir, "logs/$entryId.log").takeIf { it.isFile }?.readText().orEmpty()
     }
     val running = info == null || info?.state == androidx.work.WorkInfo.State.RUNNING || info?.state == androidx.work.WorkInfo.State.ENQUEUED
+    LaunchedEffect(info?.state) {
+        when (info?.state) {
+            androidx.work.WorkInfo.State.SUCCEEDED -> context.graph().ui.show(info?.outputData?.getString("message") ?: "Build finished")
+            androidx.work.WorkInfo.State.FAILED -> context.graph().ui.show(info?.outputData?.getString("error") ?: "Build failed")
+            else -> Unit
+        }
+    }
     com.apkeditor.ui.studio.JobBody(
         ui = com.apkeditor.ui.studio.JobUi(
             state = info?.state?.name ?: "Waiting",

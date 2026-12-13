@@ -59,8 +59,8 @@ class SettingsStore(private val context: Context) {
         fontSize = prefs[Keys.font] ?: 14f,
         wordWrap = prefs[Keys.wrap] ?: false,
         lineNumbers = prefs[Keys.lines] ?: true,
-        updateOwner = prefs[Keys.owner]?.ifBlank { BuildConfig.UPDATE_OWNER } ?: BuildConfig.UPDATE_OWNER,
-        updateRepo = prefs[Keys.repo]?.ifBlank { BuildConfig.UPDATE_REPO } ?: BuildConfig.UPDATE_REPO,
+        updateOwner = BuildConfig.UPDATE_OWNER,
+        updateRepo = BuildConfig.UPDATE_REPO,
         periodicUpdates = prefs[Keys.periodic] ?: true,
         outputTree = prefs[Keys.tree] ?: "",
         crashReports = prefs[Keys.crash] ?: true,
@@ -141,6 +141,12 @@ data class ActiveKey(val file: File, val password: String, val alias: String)
 class KeystoreStore(private val context: Context) {
     private val dir = File(context.filesDir, "keys").apply { mkdirs() }
     private val props = File(dir, "active.properties")
+
+    fun describe(): String {
+        if (!props.isFile) return "No key"
+        val alias = props.readLines().firstOrNull { it.startsWith("alias=") }?.substringAfter("=").orEmpty()
+        return if (alias.isBlank()) "No key" else "Signing key: $alias"
+    }
 
     fun active(): ActiveKey {
         if (!props.isFile) generate("apkeditor", "apkeditor", "CN=APK Editor")

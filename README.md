@@ -2,7 +2,7 @@
 
 APK Editor is an on-device Android workbench for opening an installed app or a package file, changing it, and rebuilding a signed APK. Decoding, smali, resource rebuilds, alignment, and signing all run on the phone. Nothing is uploaded.
 
-The release checker looks at GitHub Releases for `mrokonuzzaman040/apk-editor-pro`. That owner and repository are the defaults in `version.properties` and can be changed in Settings.
+The release checker looks at GitHub Releases for `innonex-us/apk-editor-pro`. That owner and repository are fixed in `version.properties`.
 
 ## Install
 

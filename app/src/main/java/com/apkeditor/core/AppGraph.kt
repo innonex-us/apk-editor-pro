@@ -14,6 +14,14 @@ class ApkEditorApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (com.apkeditor.BuildConfig.DEBUG) {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().detectNetwork().penaltyLog().build(),
+            )
+            android.os.StrictMode.setVmPolicy(
+                android.os.StrictMode.VmPolicy.Builder().detectLeakedClosableObjects().penaltyLog().build(),
+            )
+        }
         graph = AppGraph(this)
         graph.notifier.ensureChannels()
         FirebaseSupport.install(this)
@@ -21,6 +29,7 @@ class ApkEditorApp : Application() {
 }
 
 class AppGraph(val app: Application) {
+    val ui = com.apkeditor.ui.UiBus()
     val projects = ProjectIndex(app)
     val settings = SettingsStore(app)
     val notifier = Notifier(app)

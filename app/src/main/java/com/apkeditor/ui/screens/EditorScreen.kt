@@ -1,112 +1,198 @@
 package com.apkeditor.ui.screens
 
 import android.widget.Toast
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.apkeditor.core.SettingsSnapshot
-import com.apkeditor.engine.PseudoJava
-import com.apkeditor.ui.MonoBlock
-import com.apkeditor.ui.theme.ThemeMode
-import io.github.rosemoe.sora.langs.java.JavaLanguage
-import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.widget.EditorSearcher
-import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+import com.apkeditor.core.graph
+import com.apkeditor.engine.EditableText
+import com.apkeditor.engine.LineIndex
+import com.apkeditor.ui.studio.EditorBody
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.apkeditor.ui.theme.CodeStyle
+import com.apkeditor.ui.theme.LocalEditorPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
 import java.io.File
 
+object EditorTabs {
+    private val open = HashMap<String, MutableList<String>>()
+    fun open(projectId: String, path: String): List<String> {
+        val list = open.getOrPut(projectId) { mutableListOf() }
+        if (path.isNotBlank() && path !in list) list.add(path)
+        return list.toList()
+    }
+}
+
+@OptIn(FlowPreview::class)
 @Composable
 fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnapshot) {
     val context = LocalContext.current
-    val file = remember(projectId, relativePath) { File(context.filesDir, "projects/$projectId/$relativePath") }
-    val initial = remember(file) { if (file.isFile) file.readText() else "" }
-    var editor by remember { mutableStateOf<CodeEditor?>(null) }
+    var selected by remember(projectId, relativePath) { mutableStateOf(relativePath) }
+    val tabs = remember(projectId, selected) { EditorTabs.open(projectId, selected) }
+    val file = remember(projectId, selected) { File(context.filesDir, "projects/$projectId/$selected") }
+    var doc by remember(file) { mutableStateOf<EditableText?>(null) }
+    var index by remember(file) { mutableStateOf<LineIndex?>(null) }
+    var windowStart by remember(file) { mutableIntStateOf(0) }
+    var window by remember(file) { mutableStateOf<List<String>>(emptyList()) }
+    var ready by remember(file) { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
-    var line by remember { mutableStateOf("") }
-    var regex by remember { mutableStateOf(false) }
-    var javaView by remember { mutableStateOf(false) }
-    com.apkeditor.ui.studio.EditorBody(
-        tabs = listOf(file.name.ifBlank { "Untitled" }),
-        selectedTab = 0,
-        path = relativePath.ifBlank { file.name },
+    var wrap by remember(settings.wordWrap) { mutableStateOf(settings.wordWrap) }
+    var findHit by remember(file) { mutableIntStateOf(-1) }
+    val listState = rememberLazyListState()
+    val horizontal = rememberScrollState()
+    LaunchedEffect(file) {
+        val loaded = withContext(Dispatchers.IO) {
+            val text = EditableText(file)
+            val lines = if (text.editable) null else LineIndex(file)
+            text to lines
+        }
+        doc = loaded.first
+        index = loaded.second
+        window = withContext(Dispatchers.IO) { loaded.first.window(0, 160) }
+        ready = true
+    }
+    LaunchedEffect(listState, doc, index) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .debounce(60)
+            .collect { start ->
+                val from = (start - 30).coerceAtLeast(0)
+                windowStart = from
+                window = withContext(Dispatchers.IO) {
+                    doc?.window(from, 180) ?: index?.lines(from, 180).orEmpty()
+                }
+            }
+    }
+    LaunchedEffect(query, doc) {
+        if (query.isBlank() || doc == null || !doc!!.editable) return@LaunchedEffect
+        delay(220)
+        val hit = withContext(Dispatchers.Default) { doc!!.find(query, findHit + 1) }
+        findHit = hit
+        if (hit >= 0) listState.scrollToItem(hit)
+    }
+    val lineCount = doc?.let { if (it.editable) it.lines.size else index?.lineCount ?: 0 } ?: 0
+    val palette = LocalEditorPalette.current
+    EditorBody(
+        tabs = tabs.ifEmpty { listOf(file.name) },
+        selectedTab = tabs.indexOf(selected).coerceAtLeast(0),
+        path = selected.replace('/', ' ').let { selected.split('/').joinToString("  /  ") },
         find = query,
         onFind = { query = it },
         replace = replacement,
         onReplace = { replacement = it },
-        onUndo = { editor?.undo() },
-        onRedo = { editor?.redo() },
+        onUndo = { doc?.undo() },
+        onRedo = { doc?.redo() },
         onSave = {
-            val text = editor?.text?.toString() ?: if (javaView) initial else ""
-            file.parentFile?.mkdirs()
-            file.writeText(text)
-            Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+            val current = doc ?: return@EditorBody
+            if (!current.editable) {
+                context.graph().ui.show("This file is larger than 512 KB and opens read-only.")
+                return@EditorBody
+            }
+            Thread { current.save() }.start()
+            context.graph().ui.show("File saved")
         },
         onNext = {
-            val type = if (regex) EditorSearcher.SearchOptions.TYPE_REGULAR_EXPRESSION else EditorSearcher.SearchOptions.TYPE_NORMAL
-            editor?.searcher?.search(query, EditorSearcher.SearchOptions(type, true))
-            editor?.searcher?.gotoNext()
+            val current = doc ?: return@EditorBody
+            val hit = current.find(query, findHit + 1)
+            findHit = hit
         },
-        onReplaceAll = { editor?.searcher?.replaceAll(replacement) },
-        javaToggle = if (file.extension == "smali") { if (javaView) "Smali" else "Java" } else null,
-        onJava = { javaView = !javaView },
-        code = if (javaView) PseudoJava.render(initial) else initial,
-        language = if (file.extension == "xml") "xml" else "smali",
-        codeSlot = if (javaView) null else {
-            {
-                AndroidView(
-                    factory = { ctx ->
-                        CodeEditor(ctx).apply {
-                            setEditorLanguage(JavaLanguage())
-                            setText(initial)
-                            setLineNumberEnabled(settings.lineNumbers)
-                            setWordwrap(settings.wordWrap)
-                            setTextSize(settings.fontSize)
-                            colorScheme = editorScheme(settings.theme)
-                            editor = this
+        onReplaceAll = {
+            val current = doc ?: return@EditorBody
+            val count = current.replaceAll(query, replacement)
+            context.graph().ui.show("Replaced $count lines")
+        },
+        javaToggle = if (!file.extension.equals("smali", true)) null else if (doc?.editable == false) null else "Lines",
+        onJava = {},
+        code = if (!ready) " " else if (doc?.editable == false) "Showing a window of a large file. It is not loaded as one string." else window.joinToString("\n"),
+        language = if (file.extension.equals("xml", true)) "xml" else "smali",
+        wrap = wrap,
+        onToggleWrap = { wrap = !wrap },
+        dirty = doc?.dirty == true,
+        onTab = { indexTab -> tabs.getOrNull(indexTab)?.let { selected = it } },
+        codeSlot = {
+            if (!ready) {
+                com.apkeditor.ui.LoadingLine("Indexing lines")
+            } else {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    items(lineCount) { line ->
+                        val text = window.getOrNull(line - windowStart).orEmpty()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(if (wrap) Modifier else Modifier.horizontalScroll(horizontal))
+                                .padding(horizontal = com.apkeditor.ui.theme.Space.x3),
+                        ) {
+                            Text(
+                                (line + 1).toString().padStart(4, ' '),
+                                style = CodeStyle.copy(color = palette.gutter),
+                                modifier = Modifier.width(androidx.compose.ui.unit.Dp(44f)),
+                            )
+                            Text(
+                                colorLine(text, file.extension, palette),
+                                style = CodeStyle,
+                                softWrap = wrap,
+                                maxLines = if (wrap) 8 else 1,
+                            )
                         }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = { view ->
-                        view.setLineNumberEnabled(settings.lineNumbers)
-                        view.setWordwrap(settings.wordWrap)
-                        view.setTextSize(settings.fontSize)
-                    },
-                )
+                    }
+                }
             }
         },
     )
 }
 
-private fun editorScheme(mode: ThemeMode): EditorColorScheme {
-    val dark = mode != ThemeMode.Light
-    val bg = if (mode == ThemeMode.Terminal) 0xFF101614.toInt() else if (dark) 0xFF121416.toInt() else 0xFFF6F5F3.toInt()
-    val fg = if (dark) 0xFFE7E4DF.toInt() else 0xFF1C1B19.toInt()
-    val accent = if (mode == ThemeMode.Terminal) 0xFF8FCBB0.toInt() else if (dark) 0xFFA9C7D4.toInt() else 0xFF1B3A4B.toInt()
-    return EditorColorScheme().apply {
-        setColor(EditorColorScheme.WHOLE_BACKGROUND, bg)
-        setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, bg)
-        setColor(EditorColorScheme.TEXT_NORMAL, fg)
-        setColor(EditorColorScheme.LINE_NUMBER, if (dark) 0xFF8A8680.toInt() else 0xFF6E6A64.toInt())
-        setColor(EditorColorScheme.CURRENT_LINE, if (dark) 0xFF1E2428.toInt() else 0xFFE7E4DE.toInt())
-        setColor(EditorColorScheme.SELECTION_INSERT, accent)
-        setColor(EditorColorScheme.SELECTION_HANDLE, accent)
-        setColor(EditorColorScheme.KEYWORD, accent)
-        setColor(EditorColorScheme.LITERAL, if (dark) 0xFFE0C2B2.toInt() else 0xFF6E4B3A.toInt())
-        setColor(EditorColorScheme.COMMENT, if (dark) 0xFF8A9A90.toInt() else 0xFF6D746E.toInt())
+private fun colorLine(line: String, extension: String, palette: com.apkeditor.ui.theme.EditorPalette): androidx.compose.ui.text.AnnotatedString {
+    if (line.startsWith("#") || line.trimStart().startsWith("//") || line.contains("<!--")) {
+        return androidx.compose.ui.text.AnnotatedString(line, SpanStyle(color = palette.comment))
+    }
+    val xml = extension.equals("xml", true)
+    return buildAnnotatedString {
+        var i = 0
+        while (i < line.length) {
+            if (line[i] == '"') {
+                val end = line.indexOf('"', i + 1).let { if (it < 0) line.lastIndex else it }
+                withStyle(SpanStyle(color = palette.string)) {
+                    append(line.substring(i, (end + 1).coerceAtMost(line.length)))
+                }
+                i = end + 1
+                continue
+            }
+            if (xml && line[i] == '<') {
+                val end = line.indexOf('>', i).let { if (it < 0) line.lastIndex else it }
+                withStyle(SpanStyle(color = palette.keyword)) {
+                    append(line.substring(i, (end + 1).coerceAtMost(line.length)))
+                }
+                i = end + 1
+                continue
+            }
+            append(line[i])
+            i++
+        }
     }
 }

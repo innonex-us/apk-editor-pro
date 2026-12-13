@@ -54,7 +54,7 @@ class ScreenGalleryTest {
         val screens = listOf(
             "home", "import", "apps", "project", "quick", "build",
             "editor-xml", "editor-smali", "strings", "manifest",
-            "analyzer", "patches", "chat-empty", "chat-thread", "settings", "update",
+            "analyzer", "patches", "chat-empty", "chat-thread", "settings", "settings-saved", "update",
         )
         for ((label, device) in devices) {
             val dark = label.startsWith("dark")
@@ -68,6 +68,56 @@ class ScreenGalleryTest {
             }
         }
     }
+}
+
+@Composable
+private fun sampleSettings(notice: String?) {
+    SettingsBody(
+        version = "Version 1.0.0 (1)",
+        theme = ThemeMode.Dark,
+        onTheme = themeFn,
+        dynamic = false,
+        onDynamic = bool,
+        lineNumbers = true,
+        onLines = bool,
+        wrap = false,
+        onWrap = bool,
+        fontSize = 14f,
+        onFont = {},
+        keyStatus = "Signing key: apkeditor",
+        onGenerate = {},
+        onImport = {},
+        releaseSource = "innonex-us/apk-editor-pro",
+        periodic = true,
+        onPeriodic = bool,
+        onCheck = {},
+        accessStatus = "Shizuku not granted. Root not granted.",
+        onShizuku = {},
+        onRoot = {},
+        keySet = notice != null,
+        apiKey = "",
+        onApiKey = str,
+        onSaveKey = {},
+        onClearKey = {},
+        models = listOf(
+            "nvidia/llama-3.1-nemotron-70b-instruct",
+            "meta/llama-3.3-70b-instruct",
+            "deepseek-ai/deepseek-r1",
+            "qwen/qwen2.5-coder-32b-instruct",
+        ),
+        model = "meta/llama-3.3-70b-instruct",
+        onModel = str,
+        temperature = 0.2f,
+        onTemperature = {},
+        maxTokens = 2048,
+        onMaxTokens = intFn,
+        crash = true,
+        onCrash = bool,
+        analytics = false,
+        onAnalytics = bool,
+        firebaseNote = "Firebase is not configured. Crash reports stay on this device.",
+        notice = notice,
+    )
 }
 
 private val str: (String) -> Unit = {}
@@ -96,7 +146,7 @@ private fun Frame(screen: String, dark: Boolean) {
         "apps", "import", "quick" -> "apps"
         "project", "editor-xml", "editor-smali", "strings", "manifest" -> "projects"
         "analyzer", "patches", "build" -> "tools"
-        "settings" -> "settings"
+        "settings", "settings-saved" -> "settings"
         "chat-empty", "chat-thread" -> "home"
         else -> "home"
     }
@@ -119,11 +169,8 @@ private fun Frame(screen: String, dark: Boolean) {
                 "patches" -> PatchBody(listOf(PatchRow("Rename log tag", "*.smali   const-string \"Notes\""), PatchRow("Clear backup flag", "AndroidManifest.xml")), "", str, "*.smali", str, "", str, "", str, "Recipes run only on the open project, and only when you choose Run.", {}, intFn)
                 "chat-empty" -> ChatBody(false, "llama-3.1-8b-instruct", true, false, null, emptyList(), null, "", str, {}, str, {}, {})
                 "chat-thread" -> ChatBody(true, "llama-3.1-8b-instruct", true, false, null, sampleChat, sampleProposal, "", str, {}, str, {}, {})
-                "settings" -> SettingsBody(
-                    "Version 1.0.0 (1)", ThemeMode.Dark, themeFn, false, bool, true, bool, false, bool, "Larger type (14)", {}, {},
-                    "apkeditor", str, "", str, {}, {}, "mrokonuzzaman040/apk-editor-pro", "mrokonuzzaman040", str, "apk-editor-pro", str, {},
-                    true, bool, {}, {}, {}, true, "", str, "https://integrate.api.nvidia.com/v1", str, {}, false, true, bool, false, bool, "", "",
-                )
+                "settings" -> sampleSettings(null)
+                "settings-saved" -> sampleSettings("Key saved")
                 "update" -> HomeBody(sampleHome, {}, {}, {}, {}, {}, {}, {})
             }
         }

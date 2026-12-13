@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.apkeditor.assistant.AssistantTools
+import com.apkeditor.core.graph
 import com.apkeditor.assistant.ChatHistory
 import com.apkeditor.assistant.ChatLine
 import com.apkeditor.assistant.NvidiaClient
@@ -62,10 +63,7 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
     val lines = remember { mutableStateListOf<ChatLine>() }
     val proposals = remember { mutableStateListOf<Proposal>() }
     var input by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf(store.model()) }
-    var customModel by remember { mutableStateOf("") }
-    var temperature by remember { mutableStateOf(store.temperature().toString()) }
-    var maxTokens by remember { mutableStateOf(store.maxTokens().toString()) }
+    val model = store.model()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -82,9 +80,6 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
     fun send(text: String) {
         val prompt = text.trim()
         if (prompt.isBlank() || busy) return
-        store.setModel(if (customModel.isNotBlank()) customModel else model)
-        temperature.toFloatOrNull()?.let { store.setTemperature(it) }
-        maxTokens.toIntOrNull()?.let { store.setMaxTokens(it) }
         lines += ChatLine("user", prompt)
         lines += ChatLine("assistant", "")
         input = ""
@@ -97,6 +92,7 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
                 }
             } catch (e: NvidiaException) {
                 error = e.message
+                context.graph().ui.show(e.message ?: "The assistant stopped.")
                 if (lines.lastOrNull()?.content?.isBlank() == true && lines.lastOrNull()?.role == "assistant") lines.removeAt(lines.lastIndex)
             } catch (t: Throwable) {
                 error = t.message ?: "The assistant stopped."
@@ -110,7 +106,7 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
     val proposal = proposals.firstOrNull()
     com.apkeditor.ui.studio.ChatBody(
         titled = projectId != null,
-        model = if (customModel.isNotBlank()) customModel else model.substringAfterLast('/'),
+        model = model.substringAfterLast('/'),
         hasKey = store.hasKey(),
         busy = busy,
         error = error,
@@ -145,28 +141,7 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
             persist()
         },
         onDismissProposal = { proposal?.let { proposals.remove(it) } },
-        extra = {
-            Row(
-                Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                NvidiaKeyStore.MODELS.forEach { item ->
-                    com.apkeditor.ui.Choice(item.substringAfterLast('/').take(22), model == item && customModel.isBlank()) {
-                        model = item
-                        customModel = ""
-                        store.setModel(item)
-                    }
-                }
-            }
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                com.apkeditor.ui.Field(temperature, { temperature = it }, "Temperature", Modifier.weight(1f))
-                com.apkeditor.ui.Field(maxTokens, { maxTokens = it }, "Max tokens", Modifier.weight(1f))
-                com.apkeditor.ui.QuietButton("Retry") {
-                    val last = lines.lastOrNull { it.role == "user" }?.content ?: return@QuietButton
-                    send(last)
-                }
-            }
-        },
+        extra = {},
     )
 }
 

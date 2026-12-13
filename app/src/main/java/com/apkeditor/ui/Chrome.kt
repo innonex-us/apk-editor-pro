@@ -36,6 +36,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -93,12 +95,15 @@ val AppDestinations = listOf(
 fun AppScaffold(
     selected: String,
     onNavigate: (String) -> Unit,
+    snackbarHostState: SnackbarHostState? = null,
     content: @Composable () -> Unit,
 ) {
     val wide = rememberWidthClass() != WidthClass.Compact
+    val snacks = snackbarHostState ?: androidx.compose.runtime.remember { SnackbarHostState() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snacks) },
         bottomBar = {
             if (!wide) QuietBottomNav(selected, onNavigate)
         },
@@ -304,6 +309,7 @@ fun Field(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     placeholder: String? = null,
+    masked: Boolean = false,
 ) {
     OutlinedTextField(
         value = value,
@@ -313,6 +319,7 @@ fun Field(
         placeholder = placeholder?.let { { Text(it, style = MaterialTheme.typography.bodyMedium) } },
         singleLine = singleLine,
         textStyle = MaterialTheme.typography.bodyMedium,
+        visualTransformation = if (masked) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         shape = RoundedCornerShape(Radius.m),
         colors = fieldColors(),
     )
