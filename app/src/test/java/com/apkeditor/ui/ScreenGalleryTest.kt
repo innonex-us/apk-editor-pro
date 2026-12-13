@@ -55,6 +55,7 @@ class ScreenGalleryTest {
             "home", "import", "apps", "project", "quick", "build",
             "editor-xml", "editor-smali", "strings", "manifest",
             "analyzer", "patches", "chat-empty", "chat-thread", "settings", "settings-saved", "update",
+            "monitor", "trash", "calls",
         )
         for ((label, device) in devices) {
             val dark = label.startsWith("dark")
@@ -145,7 +146,7 @@ private fun Frame(screen: String, dark: Boolean) {
     val selected = when (screen) {
         "apps", "import", "quick" -> "apps"
         "project", "editor-xml", "editor-smali", "strings", "manifest" -> "projects"
-        "analyzer", "patches", "build" -> "tools"
+        "analyzer", "patches", "build", "monitor", "trash", "calls" -> "tools"
         "settings", "settings-saved" -> "settings"
         "chat-empty", "chat-thread" -> "home"
         else -> "home"
@@ -158,7 +159,7 @@ private fun Frame(screen: String, dark: Boolean) {
                 "apps" -> AppsBody("notes", str, false, bool, false, sampleApps, "com.example.notes", str) {
                     AppDetail(sampleApps[1], "PackageInstaller handles installs. Device actions need Shizuku or root.", {}, str)
                 }
-                "project" -> ProjectBody("notes", "", str, "", str, sampleTree, "smali/com/example/notes/MainActivity.smali", str, {}, {}, str, {}, listOf("2026-12-12 18:04"), str)
+                "project" -> ProjectBody("notes", "", str, "", str, sampleTree, "smali/com/example/notes/MainActivity.smali", str, {}, {}, str, {}, listOf("2026-12-12 18:04"), str, crumb = "smali  /  com  /  example  /  notes  /  MainActivity.smali")
                 "quick" -> QuickBody(sampleQuick, str, str, str, str, str, str, bool, bool, bool, str, str, str, {}, {})
                 "build" -> JobBody(sampleJob, {}, {}, {}, {})
                 "editor-xml" -> EditorBody(listOf("AndroidManifest.xml", "MainActivity.smali"), 0, "AndroidManifest.xml", "", str, "", str, {}, {}, {}, {}, {}, null, {}, xmlSample, "xml")
@@ -172,6 +173,23 @@ private fun Frame(screen: String, dark: Boolean) {
                 "settings" -> sampleSettings(null)
                 "settings-saved" -> sampleSettings("Key saved")
                 "update" -> HomeBody(sampleHome, {}, {}, {}, {}, {}, {}, {})
+                "monitor" -> com.apkeditor.ui.screens.MonitorBody(
+                    listOf(
+                        com.apkeditor.ui.screens.MonitorUi("Notes", "com.example.notes", "128.4 MB", "42m", "86 MB", "3.1"),
+                        com.apkeditor.ui.screens.MonitorUi("Maps", "com.example.maps", "890.0 MB", "3h", "210 MB", "11"),
+                        com.apkeditor.ui.screens.MonitorUi("APK Editor", "com.apkeditor", "4.2 MB", "8m", "96 MB", "0.4"),
+                    ),
+                    "Data",
+                    "Data and screen time cover 30 days. Memory of other apps needs Shizuku or root.",
+                    false, str, {}, {},
+                )
+                "trash" -> com.apkeditor.ui.screens.TrashBody(
+                    listOf(com.apkeditor.recovery.TrashItem("1", "notes", "/data/projects/notes", 1L, 4_200_000L, "Project notes")),
+                    listOf(com.apkeditor.recovery.ScanHit("/sdcard/Download/cache.tmp", 12000L, "temp file", "storage")),
+                    "Deleting a project in this app moves it here. A scan cannot promise older deletions.",
+                    str, str, {}, {}, str,
+                )
+                "calls" -> com.apkeditor.ui.screens.CallsBody(18, 42, "Export needs read permission. Root carve is best effort and is not a guaranteed undelete.", listOf("mmssms.db: leftover text fragment"), false, {}, {}, {}, {}, {}, bool)
             }
         }
         if (screen == "update") {

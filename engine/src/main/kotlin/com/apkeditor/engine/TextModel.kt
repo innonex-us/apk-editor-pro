@@ -200,4 +200,13 @@ object ProjectFiles {
         val parts = path.split('/').dropLast(1)
         return parts.indices.map { index -> parts.take(index + 1).joinToString("/") }
     }
+
+    fun visible(nodes: List<Node>, collapsed: Set<String>, query: String): List<Node> {
+        val base = if (query.isBlank()) nodes else {
+            val hits = nodes.filter { !it.directory && it.name.contains(query, true) }.map { it.path }
+            val keep = hits.flatMap { ancestors(it) + it }.toSet()
+            nodes.filter { it.path in keep }
+        }
+        return base.filter { node -> ancestors(node.path).none { it in collapsed } }
+    }
 }

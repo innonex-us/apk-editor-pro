@@ -60,6 +60,9 @@ private val tools = listOf(
     "logcat" to "Logcat",
     "processes" to "Processes",
     "debloat" to "Optional system packages",
+    "monitor" to "Resource monitor",
+    "trash" to "Recycle bin",
+    "calls" to "Calls and messages",
 )
 
 private val optionalPackages = listOf(
@@ -116,6 +119,9 @@ private fun ToolBody(id: String) {
         "logcat" -> ShellTool("Logcat", "logcat -d -t 200")
         "processes" -> ShellTool("Processes", "ps -A")
         "debloat" -> DebloatTool()
+        "monitor" -> MonitorTool()
+        "trash" -> TrashTool()
+        "calls" -> CallsTool()
     }
 }
 
