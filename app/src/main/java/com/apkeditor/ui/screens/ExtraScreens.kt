@@ -7,11 +7,15 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import kotlinx.coroutines.isActive
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -24,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.apkeditor.core.formatSize
 import com.apkeditor.core.graph
@@ -157,7 +163,7 @@ fun TrashBody(
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
             Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.x4))
             Row(Modifier.padding(top = Space.x3), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.x2)) {
-                QuietButton("Scan storage", onClick = onScan)
+                QuietButton("Quick scan", onClick = onScan)
                 QuietButton("All files access", onClick = onGrantFiles)
             }
             SectionLabel("Bin")
@@ -186,6 +192,134 @@ fun TrashBody(
             }
         }
     }
+}
+
+data class DeepUi(val type: String, val path: String, val size: String, val whenLabel: String, val source: String)
+
+@Composable
+fun DeepScanBody(
+    progress: String,
+    filter: String,
+    hits: List<DeepUi>,
+    note: String,
+    running: Boolean,
+    onFilter: (String) -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onSelect: (Int) -> Unit,
+    onRestore: () -> Unit,
+    onFolder: (Boolean) -> Unit,
+    sharedFolder: Boolean,
+    preview: (@Composable () -> Unit)? = null,
+) {
+    val gutter = pageGutter()
+    val types = listOf("All", "JPEG", "PNG", "PDF", "MP4", "ZIP", "APK", "GIF", "WEBP", "MP3", "DOCX", "XLSX", "SQLite")
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Deep scan", progress)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
+            Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = Space.x4))
+            Row(Modifier.padding(top = Space.x3), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.x2)) {
+                if (running) QuietButton("Stop", onClick = onStop) else PrimaryButton("Start deep scan", onClick = onStart)
+                QuietButton("Restore selected", onClick = onRestore)
+                QuietButton(if (sharedFolder) "Folder: shared Recovered" else "Folder: app Recovered", onClick = { onFolder(!sharedFolder) })
+            }
+            Row(Modifier.padding(top = Space.x3).horizontalScroll(rememberScrollState()), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.x2)) {
+                types.forEach { type -> com.apkeditor.ui.Choice(type, filter == type) { onFilter(type) } }
+            }
+            preview?.invoke()
+            SectionLabel("Candidates")
+            Text("Signature matches only. This is not a raw-disk undelete and it does not rebuild deleted SQLite rows.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (hits.isEmpty()) {
+                EmptyState("No candidates", "A deep scan walks accessible storage and checks file headers. Unallocated space is scanned only when a block device is readable.", Icons.Outlined.Delete)
+            } else {
+                Panel(Modifier.padding(top = Space.x2)) {
+                    hits.forEachIndexed { index, hit ->
+                        if (index > 0) Hairline()
+                        QuietRow(hit.path.substringAfterLast('/'), "${hit.type}  ·  ${hit.source}  ·  ${hit.whenLabel}", trailing = hit.size, onClick = { onSelect(index) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DeepScanTool() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hits by remember { mutableStateOf<List<com.apkeditor.recovery.CarveHit>>(emptyList()) }
+    var filter by remember { mutableStateOf("All") }
+    var progress by remember { mutableStateOf("Idle") }
+    var note by remember { mutableStateOf("Quick scan stays name-based. Deep scan checks magic bytes and can be stopped.") }
+    var running by remember { mutableStateOf(false) }
+    var shared by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<com.apkeditor.recovery.CarveHit?>(null) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val shown = hits.filter { filter == "All" || it.type == filter }.map {
+        DeepUi(it.type, it.path, if (it.bytes > 0) formatSize(it.bytes) else "fragment", if (it.modified > 0) android.text.format.DateFormat.format("yyyy-MM-dd", it.modified).toString() else "unknown", it.source)
+    }
+    DeepScanBody(progress, filter, shown, note, running, { filter = it }, onStart = {
+        job?.cancel()
+        running = true
+        job = scope.launch {
+            val found = ArrayList<com.apkeditor.recovery.CarveHit>()
+            val cancel = { !isActive }
+            val storage = withContext(Dispatchers.IO) {
+                com.apkeditor.recovery.DeepScan.scanStorage(cancel) { scanned, count ->
+                    scope.launch(Dispatchers.Main) { progress = "Scanned $scanned · found $count" }
+                }
+            }
+            found += storage
+            val rooted = withContext(Dispatchers.IO) {
+                com.apkeditor.recovery.DeepScan.scanElevated(context.graph().elevation, cancel) { scanned, count ->
+                    scope.launch(Dispatchers.Main) { progress = "Root paths $scanned · found ${found.size + count}" }
+                }
+            }
+            found += rooted
+            val block = withContext(Dispatchers.IO) {
+                com.apkeditor.recovery.DeepScan.scanBlock(cancel) { chunks, count ->
+                    scope.launch(Dispatchers.Main) { progress = "Block chunks $chunks · fragments $count" }
+                }
+            }
+            found += block.second
+            hits = found.distinctBy { "${it.path}:${it.offset}" }
+            note = block.first + " Name matches are the quick scan. Vendor dumpsys differences do not apply here."
+            progress = "Scanned · found ${hits.size}"
+            running = false
+            context.graph().ui.show("Deep scan found ${hits.size}")
+        }
+    }, onStop = {
+        job?.cancel()
+        running = false
+        progress = "Stopped · found ${hits.size}"
+        context.graph().ui.show("Scan stopped")
+    }, onSelect = { index ->
+        val hit = hits.filter { filter == "All" || it.type == filter }.getOrNull(index) ?: return@DeepScanBody
+        selected = hit
+    }, onRestore = {
+        val hit = selected ?: return@DeepScanBody
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching { com.apkeditor.recovery.DeepScan.restore(hit, com.apkeditor.recovery.DeepScan.recoveredDir(context, shared)) }
+            withContext(Dispatchers.Main) {
+                context.graph().ui.show(if (result.isSuccess) "Restored to ${result.getOrNull()?.parentFile?.name}" else result.exceptionOrNull()?.message ?: "Restore failed")
+            }
+        }
+    }, onFolder = { shared = it }, sharedFolder = shared, preview = {
+        val hit = selected
+        if (hit != null && hit.type in setOf("JPEG", "PNG", "WEBP", "GIF") && hit.source != "fragment") {
+            val image = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, hit.path) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+                        android.graphics.BitmapFactory.decodeFile(hit.path, opts)?.asImageBitmap()
+                    }.getOrNull()
+                }
+            }.value
+            if (image != null) {
+                androidx.compose.foundation.Image(image, contentDescription = hit.type, modifier = Modifier.padding(top = Space.x3).height(96.dp))
+            }
+        }
+    })
 }
 
 @Composable

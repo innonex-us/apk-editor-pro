@@ -49,11 +49,11 @@ fun ProjectsScreen(wide: Boolean, onOpen: (String) -> Unit) {
         LazyColumn(Modifier.padding(horizontal = com.apkeditor.ui.pageGutter())) {
             items(items, key = { it.id }) { project ->
                 QuietRow(project.name, project.packageName, onClick = { onOpen(project.id) })
-                TextButton(onClick = {
-                    context.graph().projects.remove(project.id)
+                com.apkeditor.ui.QuietButton("Remove", Modifier.padding(start = 16.dp)) {
+                    val removed = runCatching { context.graph().projects.remove(project.id) }
                     items = context.graph().projects.list()
-                    context.graph().ui.show("Project removed")
-                }) { Text("Remove") }
+                    context.graph().ui.show(if (removed.isSuccess) "Project moved to the recycle bin" else removed.exceptionOrNull()?.message ?: "Could not remove the project")
+                }
                 Hairline()
             }
         }

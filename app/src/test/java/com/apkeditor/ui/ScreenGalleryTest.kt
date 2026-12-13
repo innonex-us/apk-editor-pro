@@ -31,6 +31,10 @@ import com.apkeditor.ui.studio.UpdateOverlay
 import com.apkeditor.ui.theme.ApkEditorTheme
 import com.apkeditor.ui.theme.ThemeMode
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -55,7 +59,7 @@ class ScreenGalleryTest {
             "home", "import", "apps", "project", "quick", "build",
             "editor-xml", "editor-smali", "strings", "manifest",
             "analyzer", "patches", "chat-empty", "chat-thread", "settings", "settings-saved", "update",
-            "monitor", "trash", "calls",
+            "monitor", "trash", "calls", "deep-scan", "editor-ai", "tools", "terminal", "key-dialog",
         )
         for ((label, device) in devices) {
             val dark = label.startsWith("dark")
@@ -146,7 +150,8 @@ private fun Frame(screen: String, dark: Boolean) {
     val selected = when (screen) {
         "apps", "import", "quick" -> "apps"
         "project", "editor-xml", "editor-smali", "strings", "manifest" -> "projects"
-        "analyzer", "patches", "build", "monitor", "trash", "calls" -> "tools"
+        "analyzer", "patches", "build", "monitor", "trash", "calls", "deep-scan", "tools", "terminal" -> "tools"
+        "editor-ai" -> "projects"
         "settings", "settings-saved" -> "settings"
         "chat-empty", "chat-thread" -> "home"
         else -> "home"
@@ -190,6 +195,56 @@ private fun Frame(screen: String, dark: Boolean) {
                     str, str, {}, {}, str,
                 )
                 "calls" -> com.apkeditor.ui.screens.CallsBody(18, 42, "Export needs read permission. Root carve is best effort and is not a guaranteed undelete.", listOf("mmssms.db: leftover text fragment"), false, {}, {}, {}, {}, {}, bool)
+                "deep-scan" -> com.apkeditor.ui.screens.DeepScanBody(
+                    "Scanned 1480 · found 3",
+                    "All",
+                    listOf(
+                        com.apkeditor.ui.screens.DeepUi("JPEG", "/sdcard/LOST.DIR/photo.jpg", "240 KB", "2026-12-01", "storage"),
+                        com.apkeditor.ui.screens.DeepUi("PDF", "/sdcard/Download/notes.pdf", "88 KB", "2026-11-02", "storage"),
+                        com.apkeditor.ui.screens.DeepUi("SQLite", "/data/local/tmp/cache.db", "fragment", "unknown", "fragment"),
+                    ),
+                    "Signature matches only. This is not a raw-disk undelete and it does not rebuild deleted SQLite rows.",
+                    false, str, {}, {}, intFn, {}, bool, false,
+                )
+                "tools" -> Column(Modifier.fillMaxSize()) {
+                    com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
+                    com.apkeditor.ui.Panel(Modifier.padding(16.dp)) {
+                        listOf("Analyzer", "Compare", "Patches", "Resource monitor", "Recycle bin", "Deep scan", "Calls and messages").forEachIndexed { index, label ->
+                            if (index > 0) com.apkeditor.ui.Hairline()
+                            com.apkeditor.ui.QuietRow(label)
+                        }
+                    }
+                }
+                "terminal" -> Column(Modifier.fillMaxSize()) {
+                    com.apkeditor.ui.ScreenHeader("Terminal", "Shizuku or root")
+                    Column(Modifier.padding(16.dp)) {
+                        com.apkeditor.ui.Field("logcat -d -t 200", str, "Command")
+                        com.apkeditor.ui.PrimaryButton("Run", Modifier.padding(top = 8.dp)) {}
+                        com.apkeditor.ui.MonoBlock("Nothing here is sent off the device.", Modifier.padding(top = 8.dp))
+                    }
+                }
+                "key-dialog" -> com.apkeditor.ui.OverlayCard(
+                    "Generate key",
+                    "The key stays in app-private storage.",
+                    "Generate",
+                    {},
+                    {},
+                ) {
+                    com.apkeditor.ui.Field("apkeditor", str, "Alias")
+                    com.apkeditor.ui.Field("", str, "Password", Modifier.padding(top = 12.dp), masked = true)
+                }
+                "editor-ai" -> EditorBody(
+                    listOf("MainActivity.smali"), 0, "smali  /  MainActivity.smali", "", str, "", str, {}, {}, {}, {}, {}, null, {},
+                    smaliSample, "smali", onAsk = {},
+                    assistant = {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("Assistant", style = androidx.compose.material3.MaterialTheme.typography.titleSmall)
+                            Text("The method sets the activity title to Notes. android:debuggable is unchanged.", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            Text("Proposed edit", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+                            Text("const-string v0, \"Field notes\"", style = com.apkeditor.ui.theme.CodeStyle)
+                        }
+                    },
+                )
             }
         }
         if (screen == "update") {

@@ -83,6 +83,21 @@ class EditableText(val file: File) {
         return lines.subList(start, end).toList()
     }
 
+    fun replaceRange(start: Int, count: Int, replacement: List<String>) {
+        if (!editable) return
+        val from = start.coerceIn(0, lines.size)
+        val to = (from + count).coerceAtMost(lines.size)
+        val next = ArrayList<String>(lines.size - (to - from) + replacement.size)
+        next.addAll(lines.subList(0, from))
+        next.addAll(replacement.ifEmpty { listOf("") })
+        next.addAll(lines.subList(to, lines.size))
+        lines.clear()
+        lines.addAll(next)
+        undo.clear()
+        redo.clear()
+        dirty = true
+    }
+
     fun replaceLine(index: Int, text: String) {
         if (!editable || index !in lines.indices) return
         val previous = lines[index]
