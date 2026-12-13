@@ -22,7 +22,8 @@ On first launch, Android 13+ asks for notification permission. Build, download, 
 - Quick edit: label, package name, version, SDK levels, debuggable, allowBackup, extractNativeLibs, permissions, and activities whose names you type. A package-name change rewrites the manifest and smali type descriptors so the clone can sit beside the original.
 - Decompile into a project kept in app storage: binary manifest and resources become XML, `classes*.dex` becomes smali. Reopen the project later, snapshot it, and restore a snapshot.
 - Edit files with line numbers, search and replace, regular expressions, undo, redo, go-to-line, word wrap, and type size. Smali files also have a simplified read-only Java view.
-- Edit strings (including adding a locale), colors, and manifest components.
+- Edit strings, colors, and manifest components. Open **Manifest → Recover manifest** to review the original XML, restore from a matching APK, or undo the last recovery.
+- Browse installed apps with their launcher icons. Quick Edit can replace launcher images referenced directly as PNG resources.
 - Rebuild resources and smali, zip-align, and sign with APK Signature Scheme v1, v2, and v3. Generate or import a PKCS12 or JKS key.
 - Install the result with a PackageInstaller session, including split sessions. If the signature does not match the installed app, the installer reports the conflict and you can uninstall the original first.
 - Share the APK, or keep it in the app’s output folder.
@@ -73,5 +74,5 @@ The engine test builds a small real APK with `aapt2`, decodes it, edits the mani
 - The network page is static. There is no traffic capture.
 - Updating from GitHub needs a network connection and is subject to unauthenticated API rate limits.
 - Firebase (Crashlytics, Remote Config, Analytics) is compiled in and stays idle until `app/google-services.json` is added and the app is rebuilt. Analytics is off until the Settings switch is on. Remote Config can set `min_version_code`, `force_update`, and `maintenance_message`. GitHub Releases remain the download source.
-- The assistant calls `https://integrate.api.nvidia.com/v1/chat/completions` with a key you save in Settings. The key is stored with EncryptedSharedPreferences. File changes are proposed as a diff and applied only after you confirm. Tool use depends on the selected model.
+- The assistant calls `https://integrate.api.nvidia.com/v1/chat/completions` with a key you save in Settings. The key is stored with EncryptedSharedPreferences. The project assistant can preview an exact file edit and save it after you confirm. In the editor, select code and open **Assistant** to review and apply a change to your draft, then tap **Save**. Project tool use depends on the selected model.
 - The test keystore password is in this repository. Replace it before you treat a build as yours.

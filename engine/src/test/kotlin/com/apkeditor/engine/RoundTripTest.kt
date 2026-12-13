@@ -8,6 +8,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertContentEquals
 import kotlin.test.assertTrue
 
 class RoundTripTest {
@@ -100,6 +102,52 @@ class RoundTripTest {
             assertEquals("com.example.cloned", module.packageName)
         } finally {
             module.close()
+        }
+    }
+
+    @Test
+    fun restoresManifestFromOriginalPreviousAndSourceApk() {
+        val root = File("build/manifest-recovery").apply { deleteRecursively(); mkdirs() }
+        val apk = File(root, "sample.apk")
+        createSample(apk)
+        val project = File(root, "project")
+        ProjectCodec().decode(apk, project)
+        val manifest = File(project, "AndroidManifest.xml")
+        val original = ManifestRecovery.original(project)
+        val edited = original.xml.replace("1.0", "1.1")
+        manifest.writeText(edited)
+
+        assertFailsWith<IllegalStateException> { ManifestRecovery.restore(project, original, original.xml) }
+        val otherPackage = original.copy(xml = original.xml.replace("com.example.sample", "com.example.other"))
+        assertFailsWith<IllegalArgumentException> { ManifestRecovery.restore(project, otherPackage, edited) }
+        assertEquals(edited, manifest.readText())
+
+        ManifestRecovery.restore(project, original, edited)
+        assertEquals(original.xml, manifest.readText())
+        ManifestRecovery.restore(project, ManifestRecovery.previous(project), original.xml)
+        assertEquals(edited, manifest.readText())
+
+        assertTrue(manifest.delete())
+        val fromApk = ManifestRecovery.fromApk(apk)
+        ManifestRecovery.restore(project, fromApk, null)
+        assertEquals("com.example.sample", fromApk.packageName)
+        assertTrue(manifest.readText().contains("android:versionName=\"1.0\""))
+    }
+
+    @Test
+    fun replacesTheReferencedPngLauncherIcon() {
+        val root = File("build/replace-icon").apply { deleteRecursively(); mkdirs() }
+        val apk = File(root, "sample.apk")
+        createSample(apk)
+        val icon = File(root, "launcher.png")
+        val image = java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        image.setRGB(0, 0, 0xffff0000.toInt())
+        javax.imageio.ImageIO.write(image, "png", icon)
+        val output = File(root, "edited.apk")
+        QuickPatcher.apply(apk, output, QuickEdit(iconFile = icon))
+        ZipFile(output).use { zip ->
+            val entry = zip.entries().asSequence().single { it.name.endsWith("/icon.png") }
+            assertContentEquals(icon.readBytes(), zip.getInputStream(entry).use { it.readBytes() })
         }
     }
 

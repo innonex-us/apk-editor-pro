@@ -92,19 +92,19 @@ fun HomeScreen(
 }
 
 @Composable
-fun ImportScreen(onChoose: () -> Unit, onApps: () -> Unit, onOpen: (String) -> Unit) {
+fun ImportScreen(onChoose: () -> Unit, onApps: () -> Unit, onOpen: (String) -> Unit, busy: Boolean = false) {
     val context = LocalContext.current
     val recent = remember {
         context.graph().importDir.listFiles().orEmpty()
-            .filter { it.isFile }
+            .filter { it.isFile && !it.name.startsWith(".import-") }
             .sortedByDescending { it.lastModified() }
             .take(8)
             .map { it.name to formatSize(it.length()) }
     }
-    ImportBody(recent, onChoose, onApps) { name ->
+    ImportBody(recent, onChoose, onApps, busy = busy, onRecent = { name ->
         val file = File(context.graph().importDir, name)
         if (file.isFile) onOpen(file.absolutePath)
-    }
+    })
 }
 
 @Composable

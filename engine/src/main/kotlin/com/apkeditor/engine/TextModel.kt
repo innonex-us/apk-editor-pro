@@ -35,27 +35,28 @@ class LineIndex(val file: File) {
         lineCount = starts.size
     }
 
-    fun lines(from: Int, count: Int): List<String> {
+    fun lines(from: Int, count: Int, maxLineBytes: Int = Int.MAX_VALUE): List<String> {
         if (count <= 0 || lineCount == 0) return emptyList()
         val start = from.coerceIn(0, lineCount)
         val end = (start + count).coerceAtMost(lineCount)
         if (start >= end) return emptyList()
         RandomAccessFile(file, "r").use { raf ->
-            return List(end - start) { offset -> readLine(raf, start + offset) }
+            return List(end - start) { offset -> readLine(raf, start + offset, maxLineBytes) }
         }
     }
 
-    private fun readLine(raf: RandomAccessFile, index: Int): String {
+    private fun readLine(raf: RandomAccessFile, index: Int, maxLineBytes: Int): String {
         val at = starts[index]
         val next = if (index + 1 < starts.size) starts[index + 1] else size
-        var len = (next - at).toInt()
+        val truncated = next - at > maxLineBytes
+        var len = (next - at).coerceAtMost(maxLineBytes.toLong()).toInt()
         if (len <= 0) return ""
         raf.seek(at)
         val buf = ByteArray(len)
         raf.readFully(buf)
         if (buf.last() == '\n'.code.toByte()) len--
         if (len > 0 && buf[len - 1] == '\r'.code.toByte()) len--
-        return buf.copyOf(len).toString(Charsets.UTF_8)
+        return buf.copyOf(len).toString(Charsets.UTF_8) + if (truncated) "…" else ""
     }
 }
 
@@ -181,7 +182,7 @@ object ProjectFiles {
         val childCount = HashMap<String, Int>()
         root.walkTopDown().onEnter { dir ->
             val rel = if (dir == root) "" else dir.relativeTo(root).path
-            "snapshots" !in rel && "build-dex" !in rel
+            "snapshots" !in rel && "build-dex" !in rel && dir.name != ManifestRecovery.DIRECTORY
         }.forEach { file ->
             if (file == root) return@forEach
             val rel = file.relativeTo(root).path.replace('\\', '/')

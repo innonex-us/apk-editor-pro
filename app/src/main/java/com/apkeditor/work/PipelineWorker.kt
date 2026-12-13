@@ -93,15 +93,22 @@ class PipelineWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val out = if (renamed != null) {
             val id = inputData.getString("projectId") ?: "quick"
             val dir = File(applicationContext.filesDir, "projects/$id")
-            stage("Decoding for package rename")
-            ProjectCodec { note(it) }.decode(apk, dir)
+            val patched = File.createTempFile("quick-rename-", ".apk", applicationContext.cacheDir)
+            try {
+                stage("Applying edits before package rename")
+                QuickPatcher.apply(apk, patched, edit.copy(packageName = null)) { note(it) }
+                stage("Decoding for package rename")
+                ProjectCodec { note(it) }.decode(patched, dir)
+            } finally {
+                patched.delete()
+            }
             stage("Renaming package")
             PackageRenamer.rename(dir, renamed) { note(it) }
             applicationContext.graph().projects.upsert(ProjectRecord(id, renamed, renamed, System.currentTimeMillis()))
             signedBuild(dir, renamed.substringAfterLast('.'))
         } else {
             stage("Applying edits")
-            val unsigned = File(applicationContext.cacheDir, "quick-unsigned.apk")
+            val unsigned = File(applicationContext.cacheDir, "quick-${this.id}-unsigned.apk")
             QuickPatcher.apply(apk, unsigned, edit) { note(it) }
             stage("Aligning and signing")
             finishSign(unsigned, File(applicationContext.graph().outputDir, "${apk.nameWithoutExtension}-edited.apk"))

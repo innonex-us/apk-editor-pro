@@ -25,9 +25,14 @@ import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ResourceEditor(projectDir: File, kind: String) {
+fun ResourceEditor(
+    projectDir: File,
+    kind: String,
+    onManifestRestored: () -> Unit = {},
+    onOpenManifest: (() -> Unit)? = null,
+) {
     when (kind) {
-        "manifest" -> ManifestPane(projectDir)
+        "manifest" -> ManifestPane(projectDir, onManifestRestored, onOpenManifest)
         "images" -> ImagePane(projectDir)
         "dimens" -> ValuePane(projectDir, "dimens")
         else -> ValuePane(projectDir, kind)
@@ -100,10 +105,11 @@ private fun ImagePane(projectDir: File) {
 }
 
 @Composable
-private fun ManifestPane(projectDir: File) {
+private fun ManifestPane(projectDir: File, onRestored: () -> Unit, onOpenManifest: (() -> Unit)?) {
     val file = File(projectDir, "AndroidManifest.xml")
-    var xml by remember { mutableStateOf(if (file.isFile) file.readText() else "") }
+    var xml by remember { mutableStateOf(runCatching { com.apkeditor.engine.ManifestRecovery.current(projectDir) }.getOrNull().orEmpty()) }
     var name by remember { mutableStateOf("") }
+    var recoveryOpen by remember(projectDir) { mutableStateOf(false) }
     val parts = ManifestFiles.components(xml)
     com.apkeditor.ui.studio.ManifestBody(
         groups = parts.map { (tag, items) -> tag to items.take(20) },
@@ -115,10 +121,18 @@ private fun ManifestPane(projectDir: File) {
             file.writeText(xml)
         },
         onAdd = {
-            xml = ManifestFiles.upsertComponent(xml, "activity", name)
+            if (name.isBlank() || xml.isBlank()) return@ManifestBody
+            xml = ManifestFiles.upsertComponent(xml, "activity", name.trim())
             file.writeText(xml)
             name = ""
         },
         embedded = true,
+        onRecover = { recoveryOpen = true },
+        onOpenXml = onOpenManifest?.takeIf { file.isFile },
     )
+    if (recoveryOpen) ManifestRecoveryDialog(projectDir, { recoveryOpen = false }) { restored ->
+        xml = restored
+        recoveryOpen = false
+        onRestored()
+    }
 }

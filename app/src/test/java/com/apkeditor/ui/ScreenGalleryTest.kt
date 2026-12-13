@@ -176,7 +176,7 @@ private fun Frame(screen: String, dark: Boolean) {
                 "editor-xml" -> EditorBody(listOf("AndroidManifest.xml", "MainActivity.smali"), 0, "AndroidManifest.xml", "", str, "", str, {}, {}, {}, {}, {}, null, {}, xmlSample, "xml")
                 "editor-smali" -> EditorBody(listOf("AndroidManifest.xml", "MainActivity.smali"), 1, "smali/com/example/notes/MainActivity.smali", "setContentView", str, "", str, {}, {}, {}, {}, {}, "Java", {}, smaliSample, "smali")
                 "strings" -> StringsBody(listOf("values", "values-fr"), "values", sampleStrings, "", str, intStr, str, {}, {})
-                "manifest" -> ManifestBody(listOf("activity" to listOf("com.example.notes.MainActivity", "com.example.notes.EditActivity"), "service" to listOf("com.example.notes.SyncService")), 6, "", str, twoStr, {})
+                "manifest" -> ManifestBody(listOf("activity" to listOf("com.example.notes.MainActivity", "com.example.notes.EditActivity"), "service" to listOf("com.example.notes.SyncService")), 6, "", str, twoStr, {}, onRecover = {}, onOpenXml = {})
                 "analyzer" -> AnalyzerBody(sampleAnalyzer, {})
                 "patches" -> PatchBody(listOf(PatchRow("Rename log tag", "*.smali   const-string \"Notes\""), PatchRow("Clear backup flag", "AndroidManifest.xml")), "", str, "*.smali", str, "", str, "", str, "Recipes run only on the open project, and only when you choose Run.", {}, intFn)
                 "chat-empty" -> ChatBody(false, "llama-3.1-8b-instruct", true, false, null, emptyList(), null, "", str, {}, str, {}, {})

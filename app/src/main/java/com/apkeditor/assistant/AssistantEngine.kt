@@ -1,9 +1,9 @@
 package com.apkeditor.assistant
 
 import android.content.Context
-import com.apkeditor.engine.Analyzer
 import com.apkeditor.engine.DexSearch
 import com.apkeditor.engine.ManifestFiles
+import com.apkeditor.engine.ProjectTextFiles
 import com.apkeditor.engine.PackageRenamer
 import com.apkeditor.engine.PatchEngine
 import com.apkeditor.engine.PatchRecipe
@@ -80,6 +80,7 @@ class NvidiaClient {
     fun complete(
         store: NvidiaKeyStore,
         messages: List<ChatLine>,
+        enableTools: Boolean = true,
         onText: (String) -> Unit,
     ): List<ToolCall> {
         stop.set(false)
@@ -91,8 +92,7 @@ class NvidiaClient {
             .put("max_tokens", store.maxTokens())
             .put("stream", true)
             .put("messages", messages.toJson())
-            .put("tools", toolSchemas())
-            .put("tool_choice", "auto")
+            .apply { if (enableTools) put("tools", toolSchemas()).put("tool_choice", "auto") }
         val url = store.baseUrl().trimEnd('/') + "/chat/completions"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -185,9 +185,16 @@ private fun toolSchemas(): JSONArray = JSONArray().apply {
                     .put("required", JSONArray(required)))))
     }
     val str = { name: String, desc: String -> JSONObject().put("type", "string").put("description", desc) }
-    tool("analyze_apk", "Analyze an APK file or the open project. Read-only.", JSONObject().put("path", str("path", "Optional APK path")), emptyList())
-    tool("read_project_file", "Read a text file from the open project.", JSONObject().put("path", str("path", "Path relative to the project")), listOf("path"))
+    tool("analyze_apk", "Analyze the open project. Read-only.", JSONObject(), emptyList())
+    tool("read_project_file", "Read up to 12,000 characters of text from the open project.", JSONObject()
+        .put("path", str("path", "Path relative to the project"))
+        .put("start_line", JSONObject().put("type", "integer").put("description", "One-based first line")), listOf("path"))
     tool("search_project", "Search smali and xml in the open project.", JSONObject().put("query", str("query", "Text or regex")), listOf("query"))
+    tool("propose_file_edit", "Propose an exact edit in one existing text file. The user reviews and applies it.", JSONObject()
+        .put("path", str("path", "Path relative to the project"))
+        .put("before", str("before", "Exact unmodified text that appears once in the file"))
+        .put("after", str("after", "Replacement text. An empty value deletes the original text"))
+        .put("reason", str("reason", "Short explanation of the edit")), listOf("path", "before", "after"))
     tool("propose_patch", "Propose a find/replace. Does not apply it.", JSONObject()
         .put("glob", str("glob", "Such as *.smali"))
         .put("find", str("find", "Text to find"))
@@ -212,9 +219,10 @@ object AssistantTools {
         val args = runCatching { JSONObject(call.arguments) }.getOrElse { JSONObject() }
         return try {
             when (call.name) {
-                "analyze_apk" -> analyze(args.optString("path"), projectDir)
-                "read_project_file" -> readFile(projectDir, args.optString("path"))
+                "analyze_apk" -> analyze(projectDir)
+                "read_project_file" -> readFile(projectDir, args.optString("path"), args.optInt("start_line", 1))
                 "search_project" -> search(projectDir, args.optString("query"))
+                "propose_file_edit" -> proposeFileEdit(projectDir, args, proposals)
                 "propose_patch" -> propose(proposals, "Patch", diffPatch(args), "patch", args)
                 "propose_string_edit" -> propose(proposals, "String ${args.optString("name")}", diffString(args), "string", args)
                 "propose_manifest_change" -> propose(proposals, "Manifest ${args.optString("op")}", diffManifest(args), "manifest", args)
@@ -232,6 +240,15 @@ object AssistantTools {
         val dir = projectDir ?: return "No project is open."
         val payload = proposal.payload
         return when (proposal.kind) {
+            "file_edit" -> {
+                val path = payload.getString("path")
+                val file = ProjectTextFiles.resolve(dir, path)
+                val current = ProjectTextFiles.read(file)
+                check(digest(current) == payload.getString("digest")) { "The file changed. Request a new proposal before applying it." }
+                val updated = ProjectTextFiles.replaceUnique(current, payload.getString("before"), payload.getString("after"))
+                ProjectTextFiles.save(file, current, updated)
+                "Saved $path."
+            }
             "patch" -> {
                 val count = PatchEngine.apply(dir, PatchRecipe("ai", "ai", "", payload.optString("glob", "*.smali"), payload.getString("find"), payload.optString("replace"), false))
                 "Updated $count files."
@@ -239,6 +256,7 @@ object AssistantTools {
             "string" -> {
                 val name = payload.getString("name")
                 val locale = payload.optString("locale").ifBlank { "values" }
+                require(locale.matches(Regex("values(?:-[A-Za-z0-9+]+)*"))) { "Invalid resource locale." }
                 val rows = ValueDocuments.strings(dir)[locale].orEmpty()
                 val file = rows.firstOrNull { it.name == name }?.let { File(it.file) }
                     ?: File(dir, "resources/package_1/res/$locale/strings.xml")
@@ -247,9 +265,10 @@ object AssistantTools {
             }
             "manifest" -> applyManifest(dir, payload)
             "method" -> {
-                val file = resolve(dir, payload.getString("path"))
-                file.parentFile?.mkdirs()
-                file.appendText("\n${payload.getString("method").trim()}\n")
+                val file = ProjectTextFiles.resolve(dir, payload.getString("path"))
+                require(file.extension == "smali") { "Choose an existing smali file." }
+                val before = ProjectTextFiles.read(file)
+                ProjectTextFiles.save(file, before, before + "\n${payload.getString("method").trim()}\n")
                 "Appended method to ${file.name}."
             }
             "rename" -> {
@@ -270,18 +289,7 @@ object AssistantTools {
         return "Proposal recorded. The user must confirm before anything changes."
     }
 
-    private fun analyze(path: String, projectDir: File?): String {
-        if (path.isNotBlank() && File(path).isFile) {
-            val report = Analyzer.analyze(File(path))
-            return buildString {
-                appendLine("package ${report.packageName} ${report.versionName}")
-                appendLine("sdk ${report.minSdk}-${report.targetSdk} debuggable=${report.debuggable}")
-                appendLine("schemes ${report.schemes} verified=${report.verified}")
-                appendLine("risk ${report.riskScore}")
-                appendLine("trackers ${report.trackers.joinToString().ifBlank { "none" }}")
-                appendLine("permissions ${report.permissions.take(20).joinToString { it.name }}")
-            }
-        }
+    private fun analyze(projectDir: File?): String {
         val dir = projectDir ?: return "No APK path and no open project."
         val manifest = File(dir, "AndroidManifest.xml").takeIf { it.isFile }?.readText().orEmpty()
         val perms = ManifestFiles.permissions(manifest)
@@ -295,11 +303,31 @@ object AssistantTools {
         }
     }
 
-    private fun readFile(projectDir: File?, path: String): String {
-        val file = resolve(projectDir ?: return "No project is open.", path)
-        if (!file.isFile) return "File not found."
-        return file.readText().take(12_000)
+    private fun readFile(projectDir: File?, path: String, startLine: Int): String {
+        val dir = projectDir ?: return "No project is open."
+        val file = ProjectTextFiles.resolve(dir, path)
+        val text = ProjectTextFiles.read(file)
+        val start = startLine.coerceAtLeast(1)
+        val excerpt = text.lineSequence().drop(start - 1).take(160).joinToString("\n").take(12_000)
+        return "$path · starting at line $start\n$excerpt"
     }
+
+    private fun proposeFileEdit(projectDir: File?, args: JSONObject, proposals: MutableList<Proposal>): String {
+        val dir = projectDir ?: return "Open a project to edit its code."
+        val file = ProjectTextFiles.resolve(dir, args.getString("path"))
+        val path = file.relativeTo(dir.canonicalFile).path
+        val before = args.getString("before")
+        val after = args.getString("after")
+        require(before.length <= 12_000 && after.length <= 12_000 && before != after) { "Propose a smaller, changed section." }
+        val current = ProjectTextFiles.read(file)
+        ProjectTextFiles.replaceUnique(current, before, after)
+        args.put("path", path).put("digest", digest(current))
+        val reason = args.optString("reason").take(300)
+        return propose(proposals, path, "$reason\n\nBefore\n$before\n\nAfter\n$after".trim(), "file_edit", args)
+    }
+
+    private fun digest(text: String): String = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
     private fun search(projectDir: File?, query: String): String {
         val dir = projectDir ?: return "No project is open."
@@ -327,12 +355,6 @@ object AssistantTools {
         return "Manifest updated."
     }
 
-    private fun resolve(root: File, path: String): File {
-        val clean = path.removePrefix("./")
-        if (clean.contains("..")) error("Path is not allowed.")
-        return File(root, clean)
-    }
-
     private fun diffPatch(args: JSONObject) = "find: ${args.optString("find")}\nreplace: ${args.optString("replace")}\nglob: ${args.optString("glob", "*.smali")}\n${args.optString("reason")}"
     private fun diffString(args: JSONObject) = "${args.optString("name")} = ${args.optString("value")}"
     private fun diffManifest(args: JSONObject) = "${args.optString("op")} ${args.optString("name")}"
@@ -344,30 +366,31 @@ object ChatHistory {
 
     fun load(context: Context, projectId: String?): List<ChatLine> {
         val file = file(context, projectId)
-        if (!file.isFile) return emptyList()
-        val array = JSONArray(file.readText())
-        return List(array.length()) { i ->
-            val o = array.getJSONObject(i)
-            ChatLine(
-                o.getString("role"),
-                o.optString("content"),
-                o.optString("toolCallId").ifBlank { null },
-                o.optJSONArray("toolCalls"),
-            )
-        }
+        return runCatching {
+            val array = JSONArray(file.readText())
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                ChatLine(item.optString("role"), item.optString("content"))
+            }.filter { it.role in setOf("user", "assistant") && it.content.isNotBlank() }
+        }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun save(context: Context, projectId: String?, lines: List<ChatLine>) {
         val file = file(context, projectId)
-        file.parentFile?.mkdirs()
         val array = JSONArray()
-        lines.takeLast(40).forEach { line ->
-            array.put(JSONObject()
-                .put("role", line.role)
-                .put("content", line.content)
-                .put("toolCallId", line.toolCallId ?: "")
-                .put("toolCalls", line.toolCalls ?: JSONArray()))
+        lines.filter { it.role in setOf("user", "assistant") && it.content.isNotBlank() }.takeLast(40).forEach { line ->
+            array.put(JSONObject().put("role", line.role).put("content", line.content))
         }
-        file.writeText(array.toString())
+        val atomic = android.util.AtomicFile(file)
+        file.parentFile?.mkdirs()
+        val out = atomic.startWrite()
+        try {
+            out.write(array.toString().toByteArray())
+            atomic.finishWrite(out)
+        } catch (failure: Exception) {
+            atomic.failWrite(out)
+            throw failure
+        }
     }
 }

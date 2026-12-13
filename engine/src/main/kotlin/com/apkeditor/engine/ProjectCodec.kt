@@ -42,7 +42,27 @@ class ProjectCodec(
                     .put("decodedAt", System.currentTimeMillis())
                     .apply { dexVersion?.let { put("dexVersion", it) } },
             )
+            ManifestRecovery.captureOriginal(projectDir)
             log("Project ready at ${projectDir.name}")
+        } finally {
+            module.close()
+        }
+    }
+
+    fun decodeManifest(apk: File): String {
+        val module = ApkModule.loadApkFile(apk)
+        try {
+            require(module.hasAndroidManifest()) { "The selected APK has no Android manifest." }
+            prepareFramework(module)
+            val dir = kotlin.io.path.createTempDirectory("apk-manifest-").toFile()
+            try {
+                ApkModuleXmlDecoder(module).decodeAndroidManifest(dir)
+                val file = File(dir, "AndroidManifest.xml")
+                require(file.isFile && file.length() <= 4 * 1024 * 1024) { "The APK manifest could not be decoded." }
+                return file.readText()
+            } finally {
+                dir.deleteRecursively()
+            }
         } finally {
             module.close()
         }

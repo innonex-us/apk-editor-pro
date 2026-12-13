@@ -41,9 +41,11 @@ object QuickPatcher {
                 module.setPackageName(name.trim())
                 log("Package attribute set to $name. Smali types are updated only by a full project rebuild.")
             }
-            edit.iconFile?.takeIf { it.isFile }?.let { icon ->
+            edit.iconFile?.let { icon ->
+                require(icon.isFile) { "The replacement icon is missing." }
                 val replaced = replaceIconEntries(module, icon)
-                log(if (replaced == 0) "No raster launcher icon was found to replace." else "Replaced $replaced icon file(s).")
+                require(replaced > 0) { "This APK has no directly referenced PNG launcher icons." }
+                log("Replaced $replaced icon file(s).")
             }
             output.parentFile?.mkdirs()
             if (output.exists()) output.delete()
@@ -74,20 +76,20 @@ object QuickPatcher {
     }
 
     private fun replaceIconEntries(module: ApkModule, icon: File): Int {
-        var count = 0
-        val sources = module.inputSources.toList()
+        val manifest = module.androidManifest
+        val paths = listOf(manifest.iconResourceId, manifest.roundIconResourceId)
+            .filter { it != 0 }.distinct()
+            .flatMap { module.listResFiles(it, null) }
+            .map { it.filePath }
+            .filter { it.endsWith(".png", ignoreCase = true) && !it.endsWith(".9.png", ignoreCase = true) }
+            .toSet()
+        val sources = module.inputSources.filter { it.alias in paths }.toList()
         for (source in sources) {
-            val path = source.alias
-            val lower = path.lowercase()
-            val raster = lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".jpg")
-            val launcher = lower.contains("ic_launcher") || lower.contains("icon.png") || lower.contains("icon.webp")
-            if (!raster || !launcher) continue
-            val replacement = FileInputSource(icon, path)
+            val replacement = FileInputSource(icon, source.alias)
             replacement.method = source.method
             module.add(replacement)
-            count++
         }
-        return count
+        return sources.size
     }
 }
 
@@ -263,14 +265,14 @@ object Snapshots {
 
     fun restore(projectDir: File, snapshot: File) {
         val keep = File(projectDir, "snapshots")
-        projectDir.listFiles()?.forEach { if (it.absolutePath != keep.absolutePath) it.deleteRecursively() }
+        projectDir.listFiles()?.forEach { if (it.absolutePath != keep.absolutePath && it.name != ManifestRecovery.DIRECTORY) it.deleteRecursively() }
         copyFiltered(snapshot, projectDir)
     }
 
     private fun copyFiltered(from: File, to: File) {
         from.walkTopDown().forEach { file ->
             val rel = file.relativeTo(from).path
-            if (rel == "" || rel == "snapshots" || rel.startsWith("snapshots/") || rel.startsWith("build-dex")) return@forEach
+            if (rel == "" || rel == "snapshots" || rel.startsWith("snapshots/") || rel.startsWith("build-dex") || rel.substringBefore(File.separatorChar) == ManifestRecovery.DIRECTORY) return@forEach
             val dest = File(to, rel)
             if (file.isDirectory) dest.mkdirs() else {
                 dest.parentFile?.mkdirs()

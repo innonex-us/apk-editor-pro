@@ -1,5 +1,6 @@
 package com.apkeditor.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,19 +76,23 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
         delay(200)
         debounced = query
     }
-    LaunchedEffect(id) {
+    var indexRevision by remember(id) { mutableStateOf(0) }
+    LaunchedEffect(id, indexRevision) {
         val indexed = withContext(Dispatchers.IO) { com.apkeditor.engine.ProjectFiles.index(dir) }
         nodes = indexed
-        collapsed = indexed.filter { it.directory && it.path.contains('/') }.map { it.path }.toSet()
+        if (indexRevision == 0) collapsed = indexed.filter { it.directory && it.path.contains('/') }.map { it.path }.toSet()
     }
     var editor by remember { mutableStateOf<String?>(null) }
     if (editor != null) {
+        BackHandler { editor = null }
         Column(Modifier.fillMaxSize()) {
             com.apkeditor.ui.ScreenHeader(editor!!.replaceFirstChar { it.uppercase() }, dir.name) {
                 com.apkeditor.ui.QuietButton("Files") { editor = null }
             }
             Column(Modifier.padding(horizontal = com.apkeditor.ui.pageGutter()).weight(1f)) {
-                ResourceEditor(dir, editor!!)
+                ResourceEditor(dir, editor!!,
+                    onManifestRestored = { indexRevision++ },
+                    onOpenManifest = { onEdit(id, "AndroidManifest.xml") })
             }
         }
         return

@@ -1,29 +1,16 @@
 package com.apkeditor.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Android
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,14 +19,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.apkeditor.core.DeviceApp
-import com.apkeditor.core.ProjectRecord
 import com.apkeditor.core.formatSize
 import com.apkeditor.system.installApks
 import com.apkeditor.core.graph
@@ -47,10 +32,6 @@ import com.apkeditor.core.installedApps
 import com.apkeditor.core.materializePackage
 import com.apkeditor.engine.Analyzer
 import com.apkeditor.engine.ApkReport
-import com.apkeditor.ui.Hairline
-import com.apkeditor.ui.Panel
-import com.apkeditor.ui.QuietRow
-import com.apkeditor.ui.SectionLabel
 import com.apkeditor.work.pipelineRequest
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -65,24 +46,43 @@ import java.util.UUID
 @Composable
 fun AppsScreen(wide: Boolean, onQuick: (String) -> Unit) {
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
-    var system by remember { mutableStateOf(false) }
-    var apps by remember { mutableStateOf<List<DeviceApp>>(emptyList()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var system by rememberSaveable { mutableStateOf(false) }
+    var catalog by remember { mutableStateOf<List<DeviceApp>>(emptyList()) }
+    val iconCache = remember { android.util.LruCache<String, ImageBitmap>(100) }
+    val appIcon: @Composable (com.apkeditor.ui.studio.AppRowUi) -> Unit = { row ->
+        PackageIcon(row.packageName, iconCache, row.label) { context.packageManager.getApplicationIcon(row.packageName) }
+    }
+    val apps = remember(catalog, query, system) {
+        val term = query.trim()
+        catalog.filter { (system || !it.system) && (it.label.contains(term, true) || it.packageName.contains(term, true)) }
+    }
     var busy by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("PackageInstaller is used for installs. Device actions need Shizuku or root.") }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(query, system) {
-        apps = withContext(Dispatchers.IO) { context.installedApps(system, query) }
-        if (selected == null) selected = apps.firstOrNull()?.packageName
+    var loading by remember { mutableStateOf(true) }
+    com.apkeditor.ui.OnResume {
+        scope.launch {
+            loading = true
+            try {
+                catalog = withContext(Dispatchers.IO) { context.installedApps(includeSystem = true, query = "") }
+            } finally {
+                loading = false
+            }
+        }
+    }
+    LaunchedEffect(apps) {
+        if (apps.none { it.packageName == selected }) selected = apps.firstOrNull()?.packageName
     }
     fun open(pkg: String) {
+        if (busy) return
         val app = apps.firstOrNull { it.packageName == pkg } ?: return
         scope.launch {
             busy = true
             val file = withContext(Dispatchers.IO) { runCatching { context.materializePackage(app) }.getOrNull() }
             busy = false
-            if (file != null) onQuick(file.absolutePath)
+            if (file != null) onQuick(file.absolutePath) else context.graph().ui.show("Could not open this package.")
         }
     }
     val rows = apps.map { com.apkeditor.ui.studio.AppRowUi(it.label, it.packageName, it.versionName.ifBlank { "unknown" }, formatSize(it.size), it.system) }
@@ -91,15 +91,17 @@ fun AppsScreen(wide: Boolean, onQuick: (String) -> Unit) {
         onQuery = { query = it },
         system = system,
         onSystem = { system = it },
-        busy = busy,
+        busy = busy || loading,
         apps = rows,
         selected = selected,
         onSelect = { pkg -> if (wide) selected = pkg else open(pkg) },
+        appIcon = appIcon,
     ) {
         com.apkeditor.ui.studio.AppDetail(
             app = rows.firstOrNull { it.packageName == selected },
             note = note,
             onOpen = { selected?.let(::open) },
+            appIcon = appIcon,
             onAction = { label ->
                 val pkg = selected ?: return@AppDetail
                 val cmd = when (label) {
@@ -119,24 +121,21 @@ fun AppsScreen(wide: Boolean, onQuick: (String) -> Unit) {
 }
 
 @Composable
-private fun AppRow(app: DeviceApp, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, app.packageName) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.packageManager.getApplicationIcon(app.packageName).toBitmap(48, 48, Bitmap.Config.ARGB_8888).asImageBitmap()
-            }.getOrNull()
+private fun PackageIcon(
+    key: String,
+    cache: android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>,
+    fallback: String,
+    load: () -> android.graphics.drawable.Drawable?,
+) {
+    val image by produceState(cache.get(key), key, cache) {
+        value = cache.get(key) ?: withContext(Dispatchers.IO) {
+            runCatching { load()?.toBitmap(96, 96, Bitmap.Config.ARGB_8888)?.asImageBitmap() }
+                .getOrNull()?.also { cache.put(key, it) }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (image != null) Image(image!!, null, Modifier.size(36.dp)) else Icon(Icons.Outlined.Android, null, Modifier.size(36.dp))
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-            Text("${app.packageName}  ·  ${app.versionName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        }
-        Text(formatSize(app.size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick) { Text("Open") }
-    }
+    val bitmap = image
+    if (bitmap != null) Image(bitmap, null, Modifier.size(40.dp))
+    else com.apkeditor.ui.Monogram(fallback)
 }
 
 @Composable
@@ -157,7 +156,49 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
     var removePerm by remember { mutableStateOf("") }
     var addPerm by remember { mutableStateOf("") }
     var activityFilter by remember { mutableStateOf("") }
+    var replacementIcon by remember(path) { mutableStateOf<File?>(null) }
+    var loadingIcon by remember(path) { mutableStateOf(false) }
+    var inputError by remember(path) { mutableStateOf<String?>(null) }
+    val iconCache = remember { android.util.LruCache<String, ImageBitmap>(4) }
     val scope = rememberCoroutineScope()
+    val chooseIcon = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !loadingIcon) {
+            loadingIcon = true
+            scope.launch {
+                try {
+                    replacementIcon = withContext(Dispatchers.IO) {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Choose a readable image." }
+                        var sample = 1
+                        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                            ?: error("Could not open the image.")
+                        try {
+                            val target = File.createTempFile("launcher-", ".png", context.cacheDir)
+                            try {
+                                target.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                                target
+                            } catch (failure: Exception) {
+                                target.delete()
+                                throw failure
+                            }
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                    inputError = null
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    inputError = failure.message ?: "Could not read the icon."
+                } finally {
+                    loadingIcon = false
+                }
+            }
+        }
+    }
     LaunchedEffect(path) {
         val loaded = withContext(Dispatchers.IO) { runCatching { Analyzer.analyze(file) } }
         loaded.onSuccess {
@@ -181,7 +222,7 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
         ui = com.apkeditor.ui.studio.QuickUi(
             fileName = file.name,
             summary = report?.let { "${it.packageName ?: "Unknown package"}  ·  ${formatSize(it.sizeBytes)}" } ?: "Reading package",
-            error = error,
+            error = error ?: inputError,
             label = label,
             packageName = pkg,
             versionName = versionName,
@@ -209,21 +250,40 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
         onAdd = { addPerm = it },
         onRemove = { removePerm = it },
         onFilter = { activityFilter = it },
-        onApply = {
+        canApply = report != null && !loadingIcon,
+        onApply = apply@{
+            val loaded = report ?: return@apply
+            val name = pkg.trim()
+            val min = minSdk.toIntOrNull()
+            val target = targetSdk.toIntOrNull()
+            val code = versionCode.toIntOrNull()
+            inputError = when {
+                name.isNotEmpty() && name != loaded.packageName && !name.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) -> "Enter a package name such as com.example.app."
+                versionCode.isNotBlank() && (code == null || code < 1) -> "Version code must be a positive whole number."
+                minSdk.isNotBlank() && (min == null || min < 1) -> "Min SDK must be a positive whole number."
+                targetSdk.isNotBlank() && (target == null || target < 1) -> "Target SDK must be a positive whole number."
+                min != null && target != null && min > target -> "Min SDK must be less than or equal to Target SDK."
+                else -> null
+            }
+            if (inputError != null) {
+                context.graph().ui.show(inputError!!)
+                return@apply
+            }
             val spec = JSONObject()
-                .put("label", label)
-                .put("packageName", pkg)
-                .put("versionName", versionName)
-                .put("debuggable", debuggable)
-                .put("allowBackup", backup)
-                .put("extractNativeLibs", extract)
-            versionCode.toIntOrNull()?.let { spec.put("versionCode", it) }
-            minSdk.toIntOrNull()?.let { spec.put("minSdk", it) }
-            targetSdk.toIntOrNull()?.let { spec.put("targetSdk", it) }
+            if (label.isNotBlank() && label != loaded.label) spec.put("label", label)
+            if (versionName.isNotBlank() && versionName != loaded.versionName) spec.put("versionName", versionName)
+            if (debuggable != loaded.debuggable) spec.put("debuggable", debuggable)
+            if (backup != (loaded.allowBackup ?: true)) spec.put("allowBackup", backup)
+            if (extract != (loaded.extractNativeLibs ?: true)) spec.put("extractNativeLibs", extract)
+            if (name.isNotEmpty() && name != loaded.packageName) spec.put("packageName", name)
+            code?.takeIf { it != loaded.versionCode }?.let { spec.put("versionCode", it) }
+            min?.takeIf { it != loaded.minSdk }?.let { spec.put("minSdk", it) }
+            target?.takeIf { it != loaded.targetSdk }?.let { spec.put("targetSdk", it) }
+            replacementIcon?.let { spec.put("icon", it.absolutePath) }
             spec.put("addPermissions", if (addPerm.isBlank()) JSONArray() else JSONArray().put(addPerm))
             spec.put("removePermissions", if (removePerm.isBlank()) JSONArray() else JSONArray().put(removePerm))
             spec.put("removeActivityNameContains", if (activityFilter.isBlank()) JSONArray() else JSONArray().put(activityFilter))
-            val specFile = File(context.cacheDir, "quick-spec.json").apply { writeText(spec.toString()) }
+            val specFile = File.createTempFile("quick-spec-", ".json", context.cacheDir).apply { writeText(spec.toString()) }
             val projectId = context.graph().projects.create(file.nameWithoutExtension, pkg).id
             val request = pipelineRequest(workDataOf("op" to "quick", "apk" to file.absolutePath, "spec" to specFile.absolutePath, "projectId" to projectId))
             WorkManager.getInstance(context).enqueue(request)
@@ -235,6 +295,24 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
             WorkManager.getInstance(context).enqueue(request)
             onJob(request.id)
         },
+        iconContent = if (report != null) {
+            {
+                val replacement = replacementIcon
+                PackageIcon(replacement?.absolutePath ?: file.absolutePath, iconCache, report?.label ?: file.name) {
+                    if (replacement != null) android.graphics.drawable.Drawable.createFromPath(replacement.absolutePath)
+                    else context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.applicationInfo?.apply {
+                        sourceDir = file.absolutePath
+                        publicSourceDir = file.absolutePath
+                    }?.loadIcon(context.packageManager)
+                }
+                if (loadingIcon) com.apkeditor.ui.LoadingLine("Loading icon")
+                else androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    com.apkeditor.ui.QuietButton("Choose icon") { chooseIcon.launch(arrayOf("image/*")) }
+                    if (replacement != null) com.apkeditor.ui.QuietButton("Keep original") { replacementIcon = null }
+                }
+                Text("Applies to PNG launcher images referenced by the APK.", style = MaterialTheme.typography.bodySmall)
+            }
+        } else null,
         extra = {
             if (splits.isNotEmpty()) {
                 com.apkeditor.ui.QuietButton("Sign and install splits", Modifier.padding(top = 12.dp)) {
@@ -260,38 +338,3 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
         },
     )
 }
-
-@Composable
-private fun Flag(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(value, onChange)
-    }
-}
-
-@Composable
-private fun DeviceActions(packageName: String) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var output by remember { mutableStateOf("PackageInstaller is used for installs. The actions below need Shizuku or root.") }
-    if (packageName.isBlank()) return
-    Panel {
-        listOf(
-            "Force stop" to "am force-stop $packageName",
-            "Disable" to "pm disable-user --user 0 $packageName",
-            "Enable" to "pm enable $packageName",
-            "Clear data" to "pm clear $packageName",
-            "Backup private data" to "mkdir -p /data/local/tmp && tar -C /data/data -czf /data/local/tmp/$packageName-data.tar.gz $packageName",
-            "App ops" to "cmd appops get $packageName",
-            "Restrict background" to "cmd appops set $packageName RUN_IN_BACKGROUND ignore",
-            "Allow background" to "cmd appops set $packageName RUN_IN_BACKGROUND allow",
-        ).forEach { (label, cmd) ->
-            QuietRow(label, onClick = { scope.launch { val r = context.graph().elevation.exec(cmd); output = (r.out + "\n" + r.err).trim() } })
-            Hairline()
-        }
-    }
-    Text(output, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-}
-
-@Composable
-private fun Modifier.verticalScrollSafe(): Modifier = this.then(Modifier.verticalScroll(rememberScrollState()))

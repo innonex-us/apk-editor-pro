@@ -1,248 +1,198 @@
 package com.apkeditor.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.apkeditor.assistant.AssistantTools
-import com.apkeditor.core.graph
 import com.apkeditor.assistant.ChatHistory
 import com.apkeditor.assistant.ChatLine
 import com.apkeditor.assistant.NvidiaClient
-import com.apkeditor.assistant.NvidiaException
 import com.apkeditor.assistant.NvidiaKeyStore
 import com.apkeditor.assistant.Proposal
-import com.apkeditor.ui.Hairline
-import com.apkeditor.ui.MonoBlock
-import com.apkeditor.ui.Panel
-import com.apkeditor.ui.theme.Mono
+import com.apkeditor.core.graph
+import com.apkeditor.ui.studio.ChatBody
+import com.apkeditor.ui.studio.ChatMessage
+import com.apkeditor.ui.studio.ProposalUi
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 @Composable
-fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) -> Unit) {
+fun ChatScreen(projectId: String?, focusFile: String, onBack: () -> Unit, onJob: (UUID) -> Unit) {
     val context = LocalContext.current
     val store = remember { NvidiaKeyStore(context) }
     val projectDir = remember(projectId) { projectId?.let { File(context.filesDir, "projects/$it") }?.takeIf { it.isDirectory } }
-    val lines = remember { mutableStateListOf<ChatLine>() }
-    val proposals = remember { mutableStateListOf<Proposal>() }
-    var input by remember { mutableStateOf("") }
-    val model = store.model()
+    val lines = remember(projectId) { mutableStateListOf<ChatLine>() }
+    val proposals = remember(projectId) { mutableStateListOf<Proposal>() }
+    var input by rememberSaveable(projectId) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var applying by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var projectName by remember(projectId) { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     val client = remember { NvidiaClient() }
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val streamed = remember { MutableStateFlow("") }
+    val streamedText by streamed.collectAsState()
+    DisposableEffect(client) { onDispose { client.cancel() } }
+
     LaunchedEffect(projectId) {
-        lines.clear()
-        lines.addAll(ChatHistory.load(context, projectId))
+        val (history, name) = withContext(Dispatchers.IO) {
+            val title = if (projectDir == null) null else runCatching {
+                context.graph().projects.list().firstOrNull { it.id == projectId }?.name
+            }.getOrNull()
+            ChatHistory.load(context, projectId) to title
+        }
+        projectName = name
+        lines.addAll(history)
+        ready = true
     }
-    fun persist() {
-        ChatHistory.save(context, projectId, lines.toList())
-    }
+
     fun send(text: String) {
-        val prompt = text.trim()
-        if (prompt.isBlank() || busy) return
-        lines += ChatLine("user", prompt)
-        lines += ChatLine("assistant", "")
+        if (text.isBlank() || busy || applying || !ready || !store.hasKey()) return
         input = ""
         error = null
         busy = true
+        lines += ChatLine("user", text.trim())
         job = scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    runAgent(context, store, client, projectDir, lines, proposals) { persist() }
+                val instruction = ChatLine("system", buildString {
+                    append("You are the coding assistant in APK Editor. ")
+                    if (projectDir == null) append("There is no open project. Answer general development questions. ")
+                    else append("Use the project tools to read code and propose exact edits. Use propose_file_edit for a concrete edit. A proposal requires user confirmation. ")
+                    if (focusFile.isNotBlank()) append("The active project file is $focusFile.")
+                })
+                repeat(4) {
+                    val snapshot = lines.toList()
+                    val firstTurn = snapshot.indices.filter { snapshot[it].role == "user" }.takeLast(6).firstOrNull() ?: 0
+                    val transcript = listOf(instruction) + snapshot.drop(firstTurn)
+                    val buffer = StringBuilder()
+                    val calls = withContext(Dispatchers.IO) {
+                        client.complete(store, transcript, enableTools = projectDir != null) { delta ->
+                            ensureActive()
+                            buffer.append(delta)
+                            streamed.value = buffer.toString()
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val response = buffer.toString()
+                    if (calls.isEmpty()) {
+                        streamed.value = ""
+                        if (response.isNotBlank()) lines += ChatLine("assistant", response)
+                        return@launch
+                    }
+                    val results = withContext(Dispatchers.IO) {
+                        calls.map { call ->
+                            ensureActive()
+                            val local = mutableListOf<Proposal>()
+                            AssistantTools.run(context, projectDir, call, local) to local
+                        }
+                    }
+                    val encoded = JSONArray()
+                    calls.forEach { call ->
+                        encoded.put(JSONObject().put("id", call.id).put("type", "function")
+                            .put("function", JSONObject().put("name", call.name).put("arguments", call.arguments)))
+                    }
+                    lines += ChatLine("assistant", response, toolCalls = encoded)
+                    calls.zip(results).forEach { (call, result) ->
+                        proposals.addAll(result.second)
+                        lines += ChatLine("tool", result.first, toolCallId = call.id)
+                    }
+                    streamed.value = ""
                 }
-            } catch (e: NvidiaException) {
-                error = e.message
-                context.graph().ui.show(e.message ?: "The assistant stopped.")
-                if (lines.lastOrNull()?.content?.isBlank() == true && lines.lastOrNull()?.role == "assistant") lines.removeAt(lines.lastIndex)
-            } catch (t: Throwable) {
-                error = t.message ?: "The assistant stopped."
+                lines += ChatLine("assistant", "Review the proposed changes or ask a follow-up.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "The assistant stopped."
             } finally {
+                streamed.value = ""
+                val snapshot = lines.toList()
+                val saved = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { ChatHistory.save(context, projectId, snapshot) }
+                }
+                if (saved.isFailure && error == null) error = "Could not save this conversation."
                 busy = false
-                persist()
             }
         }
     }
-    val visible = lines.filter { it.role != "tool" && it.toolCalls == null && it.content.isNotBlank() }
+
     val proposal = proposals.firstOrNull()
-    com.apkeditor.ui.studio.ChatBody(
-        titled = projectId != null,
-        model = model.substringAfterLast('/'),
+    val visible = lines.filter { it.role != "tool" && it.content.isNotBlank() }
+        .map { ChatMessage(it.role, it.content) }
+    ChatBody(
+        titled = projectDir != null,
+        model = store.model().substringAfterLast('/'),
         hasKey = store.hasKey(),
         busy = busy,
         error = error,
-        messages = visible.map { com.apkeditor.ui.studio.ChatMessage(it.role, it.content) },
-        proposal = proposal?.let { com.apkeditor.ui.studio.ProposalUi(it.title, it.diff.take(2000)) },
+        messages = if (streamedText.isNotBlank()) visible + ChatMessage("assistant", streamedText) else visible,
+        proposal = proposal?.let { ProposalUi(it.title, it.diff) },
         input = input,
         onInput = { input = it },
-        onSend = {
-            if (busy) {
-                client.cancel(); job?.cancel(); busy = false
-            } else send(input)
-        },
+        onSend = { send(input) },
+        onStop = { job?.cancel(); client.cancel() },
+        canSend = ready && !applying,
+        applying = applying,
+        projectName = projectName,
+        onBack = onBack,
         onSuggest = { label ->
             val prompt = when (label) {
-                "Find trackers" -> "Analyze and list ad and tracker SDKs. Do not modify files."
-                "Make it debuggable" -> "Propose setting android:debuggable to true. Wait for confirmation."
-                else -> "Analyze the open project and explain its package, permissions, and components. Do not modify files."
+                "Explain this APK" -> "Explain the open project's structure and key components."
+                "Review code" -> "Review code in this project for correctness issues. Explain where you found each issue."
+                "Suggest an edit" -> "Find a small correctness improvement and propose an exact edit for review."
+                else -> label
             }
-            send(if (focusFile.isBlank()) prompt else "$prompt\nFocus file: $focusFile")
+            send(prompt)
         },
-        onApply = {
-            val current = proposal ?: return@ChatBody
-            val result = AssistantTools.apply(context, projectDir, current) { id ->
-                val request = com.apkeditor.work.pipelineRequest(
-                    androidx.work.workDataOf("op" to "build", "projectId" to id, "name" to id),
-                )
-                androidx.work.WorkManager.getInstance(context).enqueue(request)
-                onJob(request.id)
-            }
-            proposals.remove(current)
-            lines += ChatLine("assistant", result)
-            persist()
-        },
-        onDismissProposal = { proposal?.let { proposals.remove(it) } },
-        extra = {},
-    )
-}
-
-@Composable
-private fun MessageBlock(role: String, content: String) {
-    val context = LocalContext.current
-    Column(Modifier.fillMaxWidth()) {
-        Text(if (role == "user") "You" else "Assistant", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val parts = splitMarkdown(content)
-        parts.forEach { part ->
-            if (part.code) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(part.lang.ifBlank { "code" }, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard.setPrimaryClip(ClipData.newPlainText("code", part.text))
-                    }) { Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy code") }
+        onApply = apply@{
+            val edit = proposal ?: return@apply
+            if (busy || applying) return@apply
+            applying = true
+            error = null
+            scope.launch {
+                try {
+                    var rebuild: String? = null
+                    val result = withContext(Dispatchers.IO) {
+                        AssistantTools.apply(context, projectDir, edit) { rebuild = it }
+                    }
+                    proposals.remove(edit)
+                    lines += ChatLine("assistant", result)
+                    val snapshot = lines.toList()
+                    withContext(Dispatchers.IO) { ChatHistory.save(context, projectId, snapshot) }
+                    rebuild?.let { id ->
+                        val request = com.apkeditor.work.pipelineRequest(androidx.work.workDataOf("op" to "build", "projectId" to id, "name" to id))
+                        androidx.work.WorkManager.getInstance(context).enqueue(request)
+                        onJob(request.id)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    error = failure.message ?: "Could not apply this edit."
+                } finally {
+                    applying = false
                 }
-                Text(part.text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
-                Hairline()
-            } else {
-                Text(part.text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 4.dp))
             }
-        }
-    }
-}
-
-private data class Md(val code: Boolean, val lang: String, val text: String)
-
-private fun splitMarkdown(source: String): List<Md> {
-    val out = ArrayList<Md>()
-    val lines = source.split('\n')
-    val buf = StringBuilder()
-    var code = false
-    var lang = ""
-    fun flush(isCode: Boolean) {
-        if (buf.isNotEmpty()) {
-            out += Md(isCode, lang, buf.toString().trimEnd())
-            buf.clear()
-        }
-    }
-    for (line in lines) {
-        if (line.startsWith("```")) {
-            if (code) {
-                flush(true)
-                code = false
-                lang = ""
-            } else {
-                flush(false)
-                code = true
-                lang = line.removePrefix("```").trim()
-            }
-        } else buf.append(line).append('\n')
-    }
-    flush(code)
-    return out.ifEmpty { listOf(Md(false, "", source)) }
-}
-
-private suspend fun runAgent(
-    context: android.content.Context,
-    store: NvidiaKeyStore,
-    client: NvidiaClient,
-    projectDir: File?,
-    lines: androidx.compose.runtime.snapshots.SnapshotStateList<ChatLine>,
-    proposals: androidx.compose.runtime.snapshots.SnapshotStateList<Proposal>,
-    persist: () -> Unit,
-) {
-    val system = ChatLine(
-        "system",
-        "You are the on-device assistant inside APK Editor. The open project is ${projectDir?.absolutePath ?: "none"}. " +
-            "Use tools to inspect it. Mutating tools only record a proposal. Never say a file changed until the tool result says the user confirmed. Be concise. Do not use emoji.",
+        },
+        onDismissProposal = { if (!applying) proposal?.let { proposals.remove(it) } },
     )
-    fun ui(block: () -> Unit) = kotlinx.coroutines.runBlocking(Dispatchers.Main) { block() }
-    repeat(3) {
-        val transcript = listOf(system) + lines.filter { it.content.isNotBlank() || it.toolCalls != null }
-        val buffer = StringBuilder()
-        val calls = client.complete(store, transcript) { delta ->
-            buffer.append(delta)
-            ui {
-                val index = lines.indexOfLast { it.role == "assistant" && it.toolCalls == null }
-                if (index >= 0) lines[index] = ChatLine("assistant", buffer.toString())
-            }
-        }
-        if (calls.isEmpty()) return
-        val encoded = JSONArray()
-        calls.forEach { call ->
-            encoded.put(JSONObject()
-                .put("id", call.id)
-                .put("type", "function")
-                .put("function", JSONObject().put("name", call.name).put("arguments", call.arguments)))
-        }
-        ui { lines += ChatLine("assistant", buffer.toString(), toolCalls = encoded) }
-        for (call in calls) {
-            val local = mutableListOf<Proposal>()
-            val result = AssistantTools.run(context, projectDir, call, local)
-            ui {
-                proposals.addAll(local)
-                lines += ChatLine("tool", result, toolCallId = call.id)
-            }
-        }
-        ui { lines += ChatLine("assistant", "") }
-        persist()
-    }
 }

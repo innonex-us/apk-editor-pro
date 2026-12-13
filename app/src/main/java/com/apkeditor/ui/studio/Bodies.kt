@@ -5,6 +5,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,9 +22,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -247,14 +262,15 @@ private fun SpacerBlock() {
 }
 
 @Composable
-fun ImportBody(recent: List<Pair<String, String>>, onChoose: () -> Unit, onApps: () -> Unit, onRecent: (String) -> Unit) {
+fun ImportBody(recent: List<Pair<String, String>>, onChoose: () -> Unit, onApps: () -> Unit, onRecent: (String) -> Unit, busy: Boolean = false) {
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Open a package", "APK, split APK, XAPK, or APKM")
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
             SectionLabel("Source")
             Panel {
-                QuietRow("Choose from storage", "A single archive or a split set", Icons.Outlined.FolderOpen, onClick = onChoose)
+                if (busy) LoadingLine("Copying package")
+            else QuietRow("Choose from storage", "A single archive or a split set", Icons.Outlined.FolderOpen, onClick = onChoose)
                 Hairline()
                 QuietRow("Installed applications", "User and system packages on this device", Icons.Outlined.Android, onClick = onApps)
             }
@@ -285,17 +301,18 @@ fun AppsBody(
     apps: List<AppRowUi>,
     selected: String?,
     onSelect: (String) -> Unit,
+    appIcon: @Composable (AppRowUi) -> Unit = { Monogram(it.label) },
     detail: @Composable () -> Unit,
 ) {
     val wide = rememberWidthClass() != WidthClass.Compact
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Applications", if (busy) "Reading packages" else "${apps.size} packages")
+        ScreenHeader("Applications", if (busy) "Reading packages" else if (apps.size == 1) "1 package" else "${apps.size} packages")
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(0.42f).fillMaxHeight().padding(horizontal = gutter, vertical = Space.x4)) {
                     AppFilters(query, onQuery, system, onSystem, busy)
-                    AppList(apps, selected, onSelect, Modifier.weight(1f))
+                    AppList(apps, selected, onSelect, Modifier.weight(1f), appIcon)
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
                 Column(Modifier.weight(0.58f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = gutter, vertical = Space.x4)) {
@@ -305,7 +322,7 @@ fun AppsBody(
         } else {
             Column(Modifier.fillMaxSize().padding(horizontal = gutter)) {
                 AppFilters(query, onQuery, system, onSystem, busy)
-                AppList(apps, selected, onSelect, Modifier.weight(1f))
+                AppList(apps, selected, onSelect, Modifier.weight(1f), appIcon)
             }
         }
     }
@@ -313,7 +330,8 @@ fun AppsBody(
 
 @Composable
 private fun AppFilters(query: String, onQuery: (String) -> Unit, system: Boolean, onSystem: (Boolean) -> Unit, busy: Boolean) {
-    Field(query, onQuery, "Search", placeholder = "Name or package")
+    Field(query, onQuery, "Search", placeholder = "Name or package", clearable = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = {})
     androidx.compose.foundation.layout.Spacer(Modifier.padding(top = Space.x3))
     Segmented(
         listOf("User" to !system, "Include system" to system),
@@ -323,30 +341,34 @@ private fun AppFilters(query: String, onQuery: (String) -> Unit, system: Boolean
 }
 
 @Composable
-private fun AppList(apps: List<AppRowUi>, selected: String?, onSelect: (String) -> Unit, modifier: Modifier) {
+private fun AppList(
+    apps: List<AppRowUi>, selected: String?, onSelect: (String) -> Unit, modifier: Modifier,
+    appIcon: @Composable (AppRowUi) -> Unit,
+) {
     if (apps.isEmpty()) {
         EmptyState("No packages match", "Try another name, or include system packages.", Icons.Outlined.Android)
         return
     }
-    Column(modifier.verticalScroll(rememberScrollState()).padding(top = Space.x3)) {
+    Box(modifier.padding(top = Space.x3)) {
         Panel {
-            apps.forEachIndexed { index, app ->
-                if (index > 0) Hairline()
-                val mark = app.label
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (app.packageName == selected) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { onSelect(app.packageName) }
-                        .padding(horizontal = Space.x3, vertical = Space.x3),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Monogram(mark)
-                    Column(Modifier.weight(1f).padding(horizontal = Space.x3)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(app.packageName, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            LazyColumn {
+                items(apps, key = { it.packageName }) { app ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (app.packageName == selected) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
+                            .clickable { onSelect(app.packageName) }
+                            .padding(horizontal = Space.x3, vertical = Space.x3),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        appIcon(app)
+                        Column(Modifier.weight(1f).padding(horizontal = Space.x3)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(app.packageName, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(app.size, style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text(app.size, style = MaterialTheme.typography.labelMedium.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (app != apps.last()) Hairline()
                 }
             }
         }
@@ -359,13 +381,14 @@ fun AppDetail(
     note: String,
     onOpen: () -> Unit,
     onAction: (String) -> Unit,
+    appIcon: @Composable (AppRowUi) -> Unit = { Monogram(it.label) },
 ) {
     if (app == null) {
         EmptyState("Select a package", "The list on the left is every package this profile can see.", Icons.Outlined.Android)
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Monogram(app.label, Modifier.padding(end = Space.x4))
+        Box(Modifier.padding(end = Space.x4)) { appIcon(app) }
         Column(Modifier.weight(1f)) {
             Text(app.label, style = MaterialTheme.typography.titleLarge)
             Text(app.packageName, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -423,7 +446,7 @@ fun ProjectBody(
         if (wide) {
             Row(Modifier.weight(1f)) {
                 Column(Modifier.weight(0.38f).padding(horizontal = gutter)) {
-                    Field(query, onQuery, "Filter files")
+                    Field(query, onQuery, "Filter files", clearable = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = {})
                     FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -450,7 +473,7 @@ fun ProjectBody(
             }
         } else {
             Column(Modifier.weight(1f).padding(horizontal = gutter)) {
-                Field(query, onQuery, "Filter files")
+                Field(query, onQuery, "Filter files", clearable = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = {})
                 FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
             }
         }
@@ -538,18 +561,24 @@ fun QuickBody(
     onFilter: (String) -> Unit,
     onApply: () -> Unit,
     onDecompile: () -> Unit,
+    canApply: Boolean = true,
+    iconContent: (@Composable () -> Unit)? = null,
     extra: @Composable () -> Unit = {},
 ) {
     val gutter = pageGutter()
     val wide = rememberWidthClass() == WidthClass.Expanded
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(ui.fileName, ui.summary) {
-            PrimaryButton("Apply and sign", onClick = onApply)
+            PrimaryButton("Apply and sign", enabled = canApply, onClick = onApply)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
             ui.error?.let {
                 androidx.compose.foundation.layout.Spacer(Modifier.padding(top = Space.x4))
                 ErrorNote(it)
+            }
+            if (iconContent != null) {
+                SectionLabel("Launcher icon")
+                Panel { Column(Modifier.padding(Space.x3)) { iconContent() } }
             }
             if (wide) {
                 Row(Modifier.padding(top = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x6)) {
@@ -561,7 +590,7 @@ fun QuickBody(
                 FlagFields(ui, onDebuggable, onBackup, onExtract, onAdd, onRemove, onFilter)
             }
             Row(Modifier.padding(top = Space.x5), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                QuietButton("Decompile project", onClick = onDecompile)
+                if (canApply) QuietButton("Decompile project", onClick = onDecompile)
             }
             if (ui.permissions.isNotBlank()) {
                 SectionLabel("Declared permissions")
@@ -586,12 +615,16 @@ private fun IdentityFields(
 ) {
     SectionLabel("Identity")
     Field(ui.label, onLabel, "Application label")
-    Field(ui.packageName, onPackage, "Package name", Modifier.padding(top = Space.x3))
+    Field(ui.packageName, onPackage, "Package name", Modifier.padding(top = Space.x3),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
     Field(ui.versionName, onVersionName, "Version name", Modifier.padding(top = Space.x3))
-    Field(ui.versionCode, onVersionCode, "Version code", Modifier.padding(top = Space.x3))
+    Field(ui.versionCode, onVersionCode, "Version code", Modifier.padding(top = Space.x3),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
     Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x3)) {
-        Field(ui.minSdk, onMin, "Min SDK", Modifier.weight(1f))
-        Field(ui.targetSdk, onTarget, "Target SDK", Modifier.weight(1f))
+        Field(ui.minSdk, onMin, "Min SDK", Modifier.weight(1f),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
+        Field(ui.targetSdk, onTarget, "Target SDK", Modifier.weight(1f),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next))
     }
 }
 
@@ -685,6 +718,9 @@ fun EditorBody(
     onAsk: (() -> Unit)? = null,
     assistant: (@Composable () -> Unit)? = null,
     codeSlot: (@Composable () -> Unit)? = null,
+    showSearch: Boolean = true,
+    onToggleSearch: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -705,9 +741,12 @@ fun EditorBody(
                             )
                         }
                         Text(
-                            tab,
+                            tab.substringAfterLast('/'),
                             style = MaterialTheme.typography.labelLarge.copy(fontFamily = Mono),
                             color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 170.dp),
                         )
                     }
                     Box(
@@ -719,12 +758,20 @@ fun EditorBody(
                     )
                 }
             }
-            androidx.compose.foundation.layout.Spacer(Modifier.width(Space.x2))
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.x2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back")
+            }
+            TextButtonQuiet("Save", onSave)
+            if (onAsk != null) TextButtonQuiet(if (assistant == null) "Assistant" else "Close assistant", onAsk)
             TextButtonQuiet("Undo", onUndo)
             TextButtonQuiet("Redo", onRedo)
-            TextButtonQuiet("Save", onSave)
+            if (onToggleSearch != null) TextButtonQuiet(if (showSearch) "Hide find" else "Find", onToggleSearch)
             TextButtonQuiet(if (wrap) "Wrap on" else "Wrap", onToggleWrap)
-            if (onAsk != null) TextButtonQuiet("Ask", onAsk)
             if (javaToggle != null) TextButtonQuiet(javaToggle, onJava)
         }
         Hairline()
@@ -736,32 +783,42 @@ fun EditorBody(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Row(
-            Modifier.padding(horizontal = Space.x4),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-        ) {
-            Field(find, onFind, "Find", Modifier.weight(1f))
-            Field(replace, onReplace, "Replace", Modifier.weight(1f))
-        }
-        Row(Modifier.padding(horizontal = Space.x4, vertical = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-            QuietButton("Next", onClick = onNext)
-            QuietButton("Replace all", onClick = onReplaceAll)
-        }
-        if (codeSlot != null) {
-            Box(Modifier.weight(1f).fillMaxWidth()) { codeSlot() }
-        } else {
-            CodeView(code, language, Modifier.weight(1f).fillMaxWidth(), wrap)
-        }
-        if (assistant != null) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .height(240.dp)
-                    .background(MaterialTheme.colorScheme.surface),
+        if (showSearch) {
+            Row(
+                Modifier.padding(horizontal = Space.x4),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.x2),
             ) {
-                Hairline()
-                assistant()
+                Field(find, onFind, "Find", Modifier.weight(1f), clearable = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), onSubmit = onNext)
+                Field(replace, onReplace, "Replace", Modifier.weight(1f))
+            }
+            FlowRow(Modifier.padding(horizontal = Space.x4, vertical = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                QuietButton("Next", onClick = onNext)
+                QuietButton("Replace all", onClick = onReplaceAll)
+            }
+        }
+        val editor: @Composable () -> Unit = {
+            if (codeSlot != null) codeSlot() else CodeView(code, language, Modifier.fillMaxSize(), wrap)
+        }
+        val currentEditor = rememberUpdatedState(editor)
+        val currentAssistant = rememberUpdatedState(assistant)
+        val editorContent = remember { movableContentOf { currentEditor.value() } }
+        val assistantContent = remember { movableContentOf { currentAssistant.value?.invoke() } }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val compactHeight = maxHeight < 270.dp
+            when {
+                assistant == null -> editorContent()
+                maxWidth >= 700.dp -> Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(0.58f).fillMaxHeight()) { editorContent() }
+                    Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                    Box(Modifier.weight(0.42f).fillMaxHeight().background(MaterialTheme.colorScheme.surface)) { assistantContent() }
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(if (compactHeight) 0.02f else 0.48f).fillMaxWidth()) { editorContent() }
+                    Hairline()
+                    Box(Modifier.weight(0.52f).fillMaxWidth().background(MaterialTheme.colorScheme.surface)) { assistantContent() }
+                }
             }
         }
     }
@@ -889,11 +946,19 @@ fun ManifestBody(
     onRemove: (String, String) -> Unit,
     onAdd: () -> Unit,
     embedded: Boolean = false,
+    onRecover: (() -> Unit)? = null,
+    onOpenXml: (() -> Unit)? = null,
 ) {
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
         if (!embedded) ScreenHeader("Manifest", "$permissionCount permissions")
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = gutter).padding(bottom = Space.x8)) {
+            if (onRecover != null || onOpenXml != null) {
+                FlowRow(Modifier.padding(top = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                    if (onRecover != null) QuietButton("Recover manifest", onClick = onRecover)
+                    if (onOpenXml != null) QuietButton("Open XML", onClick = onOpenXml)
+                }
+            }
             groups.forEach { (tag, items) ->
                 SectionLabel(tag)
                 if (items.isEmpty()) {
@@ -994,7 +1059,7 @@ fun PatchBody(
             Field(glob, onGlob, "File match", Modifier.padding(top = Space.x3))
             Field(find, onFind, "Find", Modifier.padding(top = Space.x3), singleLine = false)
             Field(replace, onReplace, "Replace", Modifier.padding(top = Space.x3), singleLine = false)
-            PrimaryButton("Save recipe", Modifier.padding(top = Space.x4), onSave)
+            PrimaryButton("Save recipe", Modifier.padding(top = Space.x4), onClick = onSave)
         }
     }
 }
@@ -1014,71 +1079,115 @@ fun ChatBody(
     onSuggest: (String) -> Unit,
     onApply: () -> Unit,
     onDismissProposal: () -> Unit,
+    onStop: () -> Unit = {},
+    canSend: Boolean = true,
+    applying: Boolean = false,
+    projectName: String? = null,
+    onBack: (() -> Unit)? = null,
     extra: @Composable () -> Unit = {},
 ) {
     val gutter = pageGutter()
-    Column(Modifier.fillMaxSize().padding(bottom = Space.x3)) {
-        ScreenHeader(if (titled) "Assistant" else "Assistant", model)
+    val focus = LocalFocusManager.current
+    val history = rememberLazyListState()
+    val showWelcome = messages.isEmpty() && proposal == null
+    val hasStatus = busy || applying || error != null
+    val entries = messages.size + (if (showWelcome) 1 else 0) +
+        (if (proposal != null) 1 else 0) + (if (hasStatus) 1 else 0)
+    LaunchedEffect(entries) {
+        if (entries > 0) history.scrollToItem(entries - 1)
+    }
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Assistant", listOfNotNull(projectName, model).joinToString("  ·  "), onBack = onBack)
         extra()
-        if (!hasKey) {
-            Text(
-                "Add an NVIDIA API key in Settings before sending.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = gutter, vertical = Space.x2),
-            )
-        }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = gutter)) }
-        if (busy) Column(Modifier.padding(horizontal = gutter)) { LoadingLine("Waiting for the model") }
-        if (messages.isEmpty()) {
-            EmptyState(
-                "Ask about this project",
-                "The assistant can read the package, search smali, and propose edits. Nothing is written until you apply a diff.",
-                Icons.Outlined.Code,
-            )
-            Row(Modifier.padding(horizontal = gutter), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                listOf("Explain this APK", "Find trackers", "Make it debuggable").forEach { label ->
-                    Choice(label, false) { onSuggest(label) }
-                }
-            }
-        } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = gutter)) {
-                messages.forEach { message ->
-                    Text(
-                        if (message.role == "user") "You" else "Assistant",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.x4),
-                    )
-                    Text(message.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = Space.x1))
-                }
-                proposal?.let { item ->
-                    SectionLabel("Proposed change")
+        Column(
+            Modifier.align(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxWidth().weight(1f)
+                .padding(horizontal = gutter),
+        ) {
+            LazyColumn(
+                state = history, modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = Space.x3),
+                verticalArrangement = Arrangement.spacedBy(Space.x3),
+            ) {
+                if (showWelcome) item {
                     Panel {
-                        Column(Modifier.padding(Space.x4)) {
-                            Text(item.title, style = MaterialTheme.typography.titleSmall)
-                            MonoBlock(item.diff, Modifier.padding(top = Space.x3))
-                            Row(Modifier.padding(top = Space.x3), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
-                                PrimaryButton("Apply", onClick = onApply)
-                                QuietButton("Dismiss", onClick = onDismissProposal)
+                        Column(Modifier.padding(Space.x4), verticalArrangement = Arrangement.spacedBy(Space.x3)) {
+                            Text(if (titled) "Work on this project" else "How can I help?", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (!hasKey) "Add an NVIDIA API key in Settings to get started."
+                                else if (titled) "Ask about the project or request a code edit to review."
+                                else "Ask a coding question. Open a project to request edits to its files.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (titled && hasKey && canSend) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                                    listOf("Explain this APK", "Review code", "Suggest an edit").forEach { label ->
+                                        Choice(label, false) { focus.clearFocus(); onSuggest(label) }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                items(messages) { message ->
+                    val user = message.role == "user"
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (user) Alignment.End else Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(Space.x1),
+                    ) {
+                        Text(if (user) "You" else "Assistant", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        androidx.compose.material3.Surface(
+                            modifier = Modifier.widthIn(max = 620.dp),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            color = if (user) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (user) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        ) {
+                            SelectionContainer {
+                                Column(Modifier.padding(Space.x3), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                                    message.text.split("```").forEachIndexed { index, part ->
+                                        if (part.isNotBlank()) {
+                                            if (index % 2 == 0) Text(part.trim(), style = MaterialTheme.typography.bodyMedium)
+                                            else MonoBlock(part.substringAfter('\n', part).trimEnd())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                proposal?.let { edit -> item {
+                    Panel {
+                        Column(Modifier.padding(Space.x4), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
+                            Text("Review proposed change", style = MaterialTheme.typography.titleMedium)
+                            Text(edit.title, style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.x2)) {
+                                PrimaryButton("Apply change", enabled = !busy && !applying, onClick = onApply)
+                                if (!applying) QuietButton("Dismiss", onClick = onDismissProposal)
+                            }
+                            SelectionContainer { MonoBlock(edit.diff) }
+                        }
+                    }
+                } }
+                if (hasStatus) item {
+                    if (applying || busy) LoadingLine(if (applying) "Applying change" else "Assistant is working")
+                    error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
             }
-        }
-        if (messages.isNotEmpty()) {
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(0.001f))
-        } else {
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-        }
-        Row(
-            Modifier.padding(horizontal = gutter).padding(top = Space.x3),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-        ) {
-            Field(input, onInput, "Message", Modifier.weight(1f), singleLine = false)
-            PrimaryButton("Send", onClick = onSend)
+            Hairline()
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = Space.x2),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.x2),
+            ) {
+                Field(input, onInput, "Message", Modifier.weight(1f), singleLine = false, maxLines = 4)
+                if (busy) QuietButton("Stop", onClick = onStop)
+                else PrimaryButton("Send", enabled = hasKey && canSend && input.isNotBlank()) {
+                    focus.clearFocus()
+                    onSend()
+                }
+            }
         }
     }
 }

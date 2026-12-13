@@ -17,6 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -25,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
@@ -45,12 +52,17 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,17 +114,18 @@ fun AppScaffold(
     content: @Composable () -> Unit,
 ) {
     val wide = rememberWidthClass() != WidthClass.Compact
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val snacks = snackbarHostState ?: androidx.compose.runtime.remember { SnackbarHostState() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snacks) },
         bottomBar = {
-            if (!wide) QuietBottomNav(selected, onNavigate)
+            if (!wide && !keyboardOpen) QuietBottomNav(selected, onNavigate)
         },
     ) { padding ->
-        Row(Modifier.padding(padding).fillMaxSize()) {
-            if (wide) QuietRail(selected, onNavigate)
+        Row(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
+            if (wide && !keyboardOpen) QuietRail(selected, onNavigate)
             Box(Modifier.weight(1f).fillMaxHeight()) { content() }
         }
     }
@@ -120,7 +133,7 @@ fun AppScaffold(
 
 @Composable
 private fun QuietBottomNav(selected: String, onNavigate: (String) -> Unit) {
-    Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+    Column(Modifier.background(MaterialTheme.colorScheme.surface).navigationBarsPadding()) {
         Hairline()
         Row(Modifier.fillMaxWidth().height(64.dp)) {
             AppDestinations.forEach { dest ->
@@ -188,9 +201,10 @@ fun pageGutter(): androidx.compose.ui.unit.Dp {
 @Composable
 fun OnResume(onResume: () -> Unit) {
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(owner, onResume) {
+    val latestResume = rememberUpdatedState(onResume)
+    DisposableEffect(owner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) onResume()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) latestResume.value()
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -332,7 +346,13 @@ fun Field(
     singleLine: Boolean = true,
     placeholder: String? = null,
     masked: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    onSubmit: (() -> Unit)? = null,
+    clearable: Boolean = false,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    error: String? = null,
 ) {
+    val focus = LocalFocusManager.current
     OutlinedTextField(
         value = value,
         onValueChange = onValue,
@@ -340,6 +360,18 @@ fun Field(
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it, style = MaterialTheme.typography.bodyMedium) } },
         singleLine = singleLine,
+        maxLines = maxLines,
+        keyboardOptions = if (masked) keyboardOptions.copy(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions,
+        keyboardActions = if (onSubmit == null) KeyboardActions.Default else KeyboardActions(
+            onSearch = { focus.clearFocus(); onSubmit() },
+            onDone = { focus.clearFocus(); onSubmit() },
+            onGo = { focus.clearFocus(); onSubmit() },
+        ),
+        trailingIcon = if (clearable && value.isNotEmpty()) {
+            { IconButton(onClick = { onValue("") }) { Icon(Icons.Outlined.Close, "Clear $label") } }
+        } else null,
+        isError = error != null,
+        supportingText = error?.let { { Text(it) } },
         textStyle = MaterialTheme.typography.bodyMedium,
         visualTransformation = if (masked) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         shape = RoundedCornerShape(Radius.m),
@@ -361,9 +393,10 @@ fun fieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
-fun PrimaryButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun PrimaryButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.height(44.dp),
         shape = RoundedCornerShape(Radius.m),
         elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp),

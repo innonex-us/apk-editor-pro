@@ -1,12 +1,25 @@
 package com.apkeditor.engine
 
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import java.io.File
 
 class TextModelTest {
+    @Test
+    fun exactEditsPreserveCrLfAndRejectAmbiguousMatches() {
+        val source = "before\r\nline one\r\nline two\r\nafter\r\n"
+        assertEquals(
+            "before\r\nnew one\r\nnew two\r\nafter\r\n",
+            ProjectTextFiles.replaceUnique(source, "line one\nline two", "new one\nnew two"),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            ProjectTextFiles.replaceUnique(source + source, "line one", "new")
+        }
+    }
+
     @Test
     fun indexDoesNotRetainTheFileBody() {
         val dir = java.nio.file.Files.createTempDirectory("lines").toFile()

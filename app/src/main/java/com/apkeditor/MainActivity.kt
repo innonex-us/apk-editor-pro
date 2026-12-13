@@ -1,6 +1,5 @@
 package com.apkeditor
 
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
@@ -45,7 +45,10 @@ import com.apkeditor.ui.screens.SettingsScreen
 import com.apkeditor.ui.screens.ToolsScreen
 import com.apkeditor.ui.theme.ApkEditorTheme
 import com.apkeditor.work.UpdateCenter
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -85,11 +88,23 @@ private fun AppRoot(settings: SettingsSnapshot) {
     }
     var palette by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
     val openApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val file = copyUri(context, uri)
-            nav.navigate("quick?path=${Uri.encode(file.absolutePath)}")
+        if (uri != null && !importing) {
+            importing = true
+            scope.launch {
+                try {
+                    val file = withContext(Dispatchers.IO) { copyUri(context, uri) }
+                    nav.navigate("quick?path=${Uri.encode(file.absolutePath)}")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    context.graph().ui.show(failure.message ?: "Could not open this file.")
+                } finally {
+                    importing = false
+                }
+            }
         }
     }
     val fade = tween<Float>(180)
@@ -114,7 +129,8 @@ private fun AppRoot(settings: SettingsSnapshot) {
             }
             composable("import") {
                 ImportScreen(
-                    onChoose = { openApk.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*")) },
+                    onChoose = { if (!importing) openApk.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "application/octet-stream", "*/*")) },
+                    busy = importing,
                     onApps = { nav.navigate("apps") },
                     onOpen = { path -> nav.navigate("quick?path=${Uri.encode(path)}") },
                 )
@@ -135,7 +151,7 @@ private fun AppRoot(settings: SettingsSnapshot) {
                     navArgument("path") { type = NavType.StringType; defaultValue = "" },
                 ),
             ) { entry ->
-                EditorScreen(entry.arguments?.getString("id").orEmpty(), Uri.decode(entry.arguments?.getString("path").orEmpty()), settings)
+                EditorScreen(entry.arguments?.getString("id").orEmpty(), Uri.decode(entry.arguments?.getString("path").orEmpty()), settings, onBack = { nav.popBackStack() })
             }
             composable(
                 "quick?path={path}",
@@ -152,7 +168,7 @@ private fun AppRoot(settings: SettingsSnapshot) {
                 ),
             ) { entry ->
                 val project = entry.arguments?.getString("project").orEmpty().ifBlank { null }
-                ChatScreen(project, Uri.decode(entry.arguments?.getString("file").orEmpty())) { nav.navigate("job/$it") }
+                ChatScreen(project, Uri.decode(entry.arguments?.getString("file").orEmpty()), onBack = { nav.popBackStack() }) { nav.navigate("job/$it") }
             }
             composable("settings") { SettingsScreen(settings) }
             composable("job/{id}") { com.apkeditor.ui.screens.JobScreen(entryId = it.arguments?.getString("id").orEmpty()) { id -> nav.navigate("project/$id") } }
@@ -171,10 +187,23 @@ private fun AppRoot(settings: SettingsSnapshot) {
 }
 
 private fun copyUri(context: android.content.Context, uri: Uri): File {
-    val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "imported.apk" } ?: "imported.apk"
-    val dest = File(context.graph().importDir, "${System.currentTimeMillis()}-$name")
-    context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
-    return dest
+    val displayName = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+    val name = displayName.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+        .replace(Regex("[\\p{Cntrl}]"), "").ifBlank { "imported.apk" }.takeLast(120)
+    val dir = context.graph().importDir
+    val dest = File(dir, "${java.util.UUID.randomUUID().toString().take(8)}-$name")
+    val temporary = File.createTempFile(".import-", ".tmp", dir)
+    try {
+        val input = context.contentResolver.openInputStream(uri) ?: error("The selected file could not be opened.")
+        input.use { source -> temporary.outputStream().use { source.copyTo(it) } }
+        check(temporary.length() > 0 && temporary.renameTo(dest)) { "Could not save the selected file." }
+        return dest
+    } finally {
+        temporary.delete()
+    }
 }
 
 @Composable
