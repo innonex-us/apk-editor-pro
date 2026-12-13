@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 env:
-  GH_OWNER: mrokonuzzaman040
+  GH_OWNER: innonex-us
   GH_REPO: apk-editor-pro
 
 jobs:
@@ -71,7 +71,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_OWNER: mrokonuzzaman040
+          GH_OWNER: innonex-us
           GH_REPO: apk-editor-pro
         run: |
           APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
