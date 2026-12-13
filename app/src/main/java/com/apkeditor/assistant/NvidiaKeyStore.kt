@@ -22,7 +22,18 @@ class NvidiaKeyStore(context: Context) {
         prefs.edit().putString(URL, value.trim().ifBlank { DEFAULT_URL }).apply()
     }
 
-    fun model(): String = prefs.getString(MODEL, MODELS.first()).orEmpty().ifBlank { MODELS.first() }
+    fun model(): String = NvidiaWire.resolveModel(prefs.getString(MODEL, null))
+
+    fun cachedModels(): List<String> {
+        val saved = prefs.getString(CATALOG, "").orEmpty().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        return saved.ifEmpty { MODELS }
+    }
+
+    fun setCachedModels(ids: List<String>) {
+        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) return
+        prefs.edit().putString(CATALOG, clean.joinToString("\n")).apply()
+    }
 
     fun setModel(value: String) {
         prefs.edit().putString(MODEL, value.trim()).apply()
@@ -44,15 +55,11 @@ class NvidiaKeyStore(context: Context) {
 
     companion object {
         const val DEFAULT_URL = "https://integrate.api.nvidia.com/v1"
-        val MODELS = listOf(
-            "nvidia/llama-3.1-nemotron-70b-instruct",
-            "meta/llama-3.3-70b-instruct",
-            "deepseek-ai/deepseek-r1",
-            "qwen/qwen2.5-coder-32b-instruct",
-        )
+        val MODELS = NvidiaWire.FALLBACK
         private const val KEY = "api_key"
         private const val URL = "base_url"
         private const val MODEL = "model"
+        private const val CATALOG = "model_catalog"
         private const val TEMP = "temperature"
         private const val TOKENS = "max_tokens"
         private var secure = true

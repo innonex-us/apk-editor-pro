@@ -1,13 +1,11 @@
 package com.apkeditor.monitor
 
-import android.app.AppOpsManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
-import android.os.Process
 import android.provider.Settings
 import com.apkeditor.core.Elevation
 import com.apkeditor.core.installedApps
@@ -33,13 +31,29 @@ data class MonitorSnapshot(
 
 object ResourceMonitor {
     suspend fun load(context: Context, elevation: Elevation): MonitorSnapshot = withContext(Dispatchers.IO) {
+        try {
+            loadUnsafe(context, elevation)
+        } catch (t: Throwable) {
+            MonitorSnapshot(false, false, emptyList(), t.message ?: "Could not read usage.")
+        }
+    }
+
+    private suspend fun loadUnsafe(context: Context, elevation: Elevation): MonitorSnapshot {
         val usage = hasUsageAccess(context)
-        val elevated = elevation.shizukuGranted() || elevation.rootCached()
+        val elevated = runCatching { elevation.shizukuGranted() || elevation.rootCached() }.getOrDefault(false)
         val apps = runCatching { context.installedApps(includeSystem = false, query = "") }.getOrDefault(emptyList())
         val data = if (usage) dataByUid(context) else emptyMap()
         val time = if (usage) timeByPackage(context) else emptyMap()
-        val mem = if (elevated) parseMem(elevation.exec("dumpsys meminfo").out) else emptyMap()
-        val cpu = if (elevated) parseCpu(elevation.exec("dumpsys cpuinfo").out) else emptyMap()
+        val mem = if (!elevated) emptyMap() else parseMem(try {
+            elevation.exec("dumpsys meminfo").out
+        } catch (_: Throwable) {
+            ""
+        })
+        val cpu = if (!elevated) emptyMap() else parseCpu(try {
+            elevation.exec("dumpsys cpuinfo").out
+        } catch (_: Throwable) {
+            ""
+        })
         val ownKb = ownPssKb()
         val rows = apps.map { app ->
             val uid = runCatching {
@@ -61,16 +75,12 @@ object ResourceMonitor {
             !elevated -> "Own-process memory is live. Other apps' memory and CPU need Shizuku or root."
             else -> "Data and screen time cover the last 30 days. Memory and CPU come from dumpsys."
         }
-        MonitorSnapshot(usage, elevated, rows, note)
+        return MonitorSnapshot(usage, elevated, rows, note)
     }
 
     fun usageSettings(): Intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
 
-    fun hasUsageAccess(context: Context): Boolean {
-        val ops = context.getSystemService(AppOpsManager::class.java) ?: return false
-        val mode = ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
+    fun hasUsageAccess(context: Context): Boolean = com.apkeditor.core.Access.hasUsageAccess(context)
 
     private fun dataByUid(context: Context): Map<Int, Long> {
         val manager = context.getSystemService(NetworkStatsManager::class.java) ?: return emptyMap()
@@ -91,13 +101,13 @@ object ResourceMonitor {
         return totals
     }
 
-    private fun timeByPackage(context: Context): Map<String, Long> {
+    private fun timeByPackage(context: Context): Map<String, Long> = runCatching {
         val manager = context.getSystemService(UsageStatsManager::class.java) ?: return emptyMap()
         val end = System.currentTimeMillis()
         val start = end - 30L * 24L * 60L * 60L * 1000L
         val stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_BEST, start, end).orEmpty()
-        return stats.groupBy { it.packageName }.mapValues { (_, items) -> items.sumOf { it.totalTimeInForeground } }
-    }
+        stats.groupBy { it.packageName }.mapValues { (_, items) -> items.sumOf { it.totalTimeInForeground } }
+    }.getOrDefault(emptyMap())
 
     private fun ownPssKb(): Long {
         val runtime = Runtime.getRuntime()

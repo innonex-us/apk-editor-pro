@@ -35,22 +35,36 @@ object DeepScan {
         return dir
     }
 
-    fun scanStorage(cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): List<CarveHit> {
-        if (!StorageScan.hasAllFiles()) return emptyList()
-        val root = Environment.getExternalStorageDirectory()
-        return walk(listOf(root), "storage", cancel, onProgress)
+    fun scanStorage(allowed: Boolean, cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): List<CarveHit> {
+        if (!allowed) return emptyList()
+        return try {
+            val root = Environment.getExternalStorageDirectory() ?: return emptyList()
+            walk(listOf(root), "storage", cancel, onProgress)
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     suspend fun scanElevated(elevation: Elevation, cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): List<CarveHit> {
         if (!elevation.shizukuGranted() && !elevation.rootCached()) return emptyList()
-        val listed = elevation.exec(
+        val listed = try {
+            elevation.exec(
             "find /data/local/tmp /sdcard /storage/emulated/0 /sdcard/LOST.DIR /sdcard/.trash /data/media/0 -type d \\( -name cache -o -name .trash -o -name LOST.DIR -o -name tmp \\) -o -type f 2>/dev/null | head -n 8000",
-        )
-        val files = listed.out.lineSequence().map { it.trim() }.filter { it.startsWith("/") }.map { File(it) }.filter { it.isFile && it.canRead() }.toList()
+            )
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        val files = listed.out.lineSequence().map { it.trim() }.filter { it.startsWith("/") }.map { File(it) }.filter { runCatching { it.isFile && it.canRead() }.getOrDefault(false) }.toList()
         return peekFiles(files, "root", cancel, onProgress)
     }
 
-    fun scanBlock(cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): Pair<String, List<CarveHit>> {
+    fun scanBlock(cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): Pair<String, List<CarveHit>> = try {
+        scanBlockUnsafe(cancel, onProgress)
+    } catch (t: Throwable) {
+        (t.message ?: "Block scan failed.") to emptyList()
+    }
+
+    private fun scanBlockUnsafe(cancel: () -> Boolean, onProgress: (Int, Int) -> Unit): Pair<String, List<CarveHit>> {
         val candidates = listOf(
             File("/dev/block/by-name/userdata"),
             File("/dev/block/mmcblk0"),
@@ -133,7 +147,7 @@ object DeepScan {
         while (stack.isNotEmpty() && scanned < MAX_FILES && hits.size < MAX_HITS) {
             if (cancel()) break
             val dir = stack.removeFirst()
-            val children = dir.listFiles() ?: continue
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
             for (child in children) {
                 if (cancel() || scanned >= MAX_FILES || hits.size >= MAX_HITS) break
                 if (child.isDirectory) {
@@ -160,7 +174,9 @@ object DeepScan {
         return hits
     }
 
-    private fun peek(file: File, source: String): CarveHit? {
+    private fun peek(file: File, source: String): CarveHit? = try { peekUnsafe(file, source) } catch (_: Throwable) { null }
+
+    private fun peekUnsafe(file: File, source: String): CarveHit? {
         if (!file.isFile || file.length() < 4L || file.length() > 512L * 1024L * 1024L) return null
         val header = ByteArray(HEADER)
         val read = file.inputStream().buffered().use { it.read(header) }

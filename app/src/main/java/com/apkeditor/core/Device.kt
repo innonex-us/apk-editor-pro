@@ -32,9 +32,10 @@ fun Context.installedApps(includeSystem: Boolean, query: String): List<DeviceApp
             @Suppress("DEPRECATION")
             pkgInfo?.versionCode?.toLong() ?: 0
         }
+        val source = info.sourceDir ?: return@mapNotNull null
         val splits = info.splitSourceDirs?.toList().orEmpty()
-        val size = (File(info.sourceDir).length()) + splits.sumOf { runCatching { File(it).length() }.getOrDefault(0) }
-        DeviceApp(label, info.packageName, pkgInfo?.versionName ?: "", versionCode, system, size, info.sourceDir, splits)
+        val size = runCatching { File(source).length() }.getOrDefault(0L) + splits.sumOf { runCatching { File(it).length() }.getOrDefault(0) }
+        DeviceApp(label, info.packageName, pkgInfo?.versionName ?: "", versionCode, system, size, source, splits)
     }.sortedBy { it.label.lowercase() }
 }
 

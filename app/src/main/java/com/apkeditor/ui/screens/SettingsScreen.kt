@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -12,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.apkeditor.BuildConfig
+import com.apkeditor.assistant.NvidiaClient
 import com.apkeditor.assistant.NvidiaKeyStore
 import com.apkeditor.core.FirebaseSupport
 import com.apkeditor.core.SettingsSnapshot
@@ -36,6 +38,7 @@ fun SettingsScreen(settings: SettingsSnapshot) {
     var apiKey by remember { mutableStateOf("") }
     var keySet by remember { mutableStateOf(nvidia.hasKey()) }
     var model by remember { mutableStateOf(nvidia.model()) }
+    var models by remember { mutableStateOf(nvidia.cachedModels()) }
     var temperature by remember { mutableStateOf(nvidia.temperature()) }
     var maxTokens by remember { mutableStateOf(nvidia.maxTokens()) }
     var keyStatus by remember { mutableStateOf(runCatching { context.graph().keys.describe() }.getOrDefault("No key")) }
@@ -45,6 +48,13 @@ fun SettingsScreen(settings: SettingsSnapshot) {
     var alias by remember { mutableStateOf("apkeditor") }
     var password by remember { mutableStateOf("") }
     val ui = context.graph().ui
+    LaunchedEffect(keySet) {
+        val catalog = withContext(Dispatchers.IO) { runCatching { NvidiaClient().listModels(nvidia) }.getOrNull() }
+        if (catalog != null) {
+            models = if (model in catalog.ids) catalog.ids else listOf(model) + catalog.ids
+            catalog.warning?.let { ui.show(it) }
+        }
+    }
     val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
@@ -115,6 +125,7 @@ fun SettingsScreen(settings: SettingsSnapshot) {
             keySet = false
             ui.show("Key cleared")
         },
+        models = models,
         onModel = { id ->
             model = id
             nvidia.setModel(id)
@@ -198,6 +209,7 @@ private fun BoxOrSettings(
     onRoot: () -> Unit,
     onSaveKey: () -> Unit,
     onClearKey: () -> Unit,
+    models: List<String>,
     onModel: (String) -> Unit,
     onTemperature: (Float) -> Unit,
     onMaxTokens: (Int) -> Unit,
@@ -231,7 +243,7 @@ private fun BoxOrSettings(
         onApiKey = onApiKey,
         onSaveKey = onSaveKey,
         onClearKey = onClearKey,
-        models = NvidiaKeyStore.MODELS,
+        models = models,
         model = model,
         onModel = onModel,
         temperature = temperature,

@@ -41,6 +41,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.apkeditor.core.DeviceApp
 import com.apkeditor.core.ProjectRecord
 import com.apkeditor.core.formatSize
+import com.apkeditor.system.installApks
 import com.apkeditor.core.graph
 import com.apkeditor.core.installedApps
 import com.apkeditor.core.materializePackage
@@ -252,7 +253,7 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
                                 out
                             }
                         }
-                        com.apkeditor.system.ApkInstaller.install(context, signed)
+                        context.installApks(signed)
                     }
                 }
             }
