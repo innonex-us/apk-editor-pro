@@ -24,7 +24,10 @@ class ProjectCodec(
             val api = runCatching { prepareFramework(module) }.getOrDefault(34)
             val decoder = ApkModuleXmlDecoder(module)
             decoder.setApkLogger(logger())
-            decoder.setDexDecoder(SmaliDexDecoder(api, log))
+            var dexVersion: Int? = null
+            decoder.setDexDecoder(SmaliDexDecoder(api, log) { version ->
+                dexVersion = maxOf(dexVersion ?: version, version)
+            })
             log("Decoding ${apk.name}")
             decoder.decode(projectDir)
             File(projectDir, "signatures").deleteRecursively()
@@ -36,7 +39,8 @@ class ProjectCodec(
                 JSONObject()
                     .put("sourceName", apk.name)
                     .put("packageName", pkg ?: "")
-                    .put("decodedAt", System.currentTimeMillis()),
+                    .put("decodedAt", System.currentTimeMillis())
+                    .apply { dexVersion?.let { put("dexVersion", it) } },
             )
             log("Project ready at ${projectDir.name}")
         } finally {
@@ -48,9 +52,10 @@ class ProjectCodec(
         File(projectDir, "signatures").deleteRecursively()
         stripSignatureFiles(File(projectDir, "root"))
         val api = readApiLevel(File(projectDir, "AndroidManifest.xml"))
+        val originalDex = listOfNotNull(DexVersions.highestIn(projectDir), readStoredDexVersion(projectDir)).maxOrNull()
         val encoder = ApkModuleXmlEncoder()
         encoder.setApkLogger(logger())
-        encoder.setDexEncoder(SmaliDexEncoder(api, log))
+        encoder.setDexEncoder(SmaliDexEncoder(api, originalDex, log))
         log("Compiling project")
         encoder.scanDirectory(projectDir)
         val module = encoder.apkModule
@@ -65,11 +70,16 @@ class ProjectCodec(
     }
 
     private fun prepareFramework(module: ApkModule): Int {
-        val version = runCatching { module.androidFrameworkVersion }.getOrNull()
-        runCatching { module.initializeAndroidFramework(version) }
-            .onFailure { log("Framework note: ${it.message}") }
         val manifest = module.androidManifest
-        return manifest?.targetSdkVersion ?: manifest?.minSdkVersion ?: version ?: 34
+        val requested = manifest?.targetSdkVersion ?: manifest?.minSdkVersion
+            ?: runCatching { module.androidFrameworkVersion }.getOrNull()
+        val framework = DexVersions.frameworkApi(requested)
+        if (requested != null && requested != framework) {
+            log("Target API $requested has no bundled framework; loading android-$framework")
+        }
+        runCatching { module.initializeAndroidFramework(framework) }
+            .onFailure { log("Framework note: ${it.message}") }
+        return requested ?: framework
     }
 
     private fun logger() = object : APKLogger {
@@ -79,6 +89,13 @@ class ProjectCodec(
         }
         override fun logVerbose(msg: String) = Unit
     }
+}
+
+internal fun readStoredDexVersion(projectDir: File): Int? {
+    val file = File(projectDir, "apkeditor.json")
+    if (!file.isFile) return null
+    val value = runCatching { JSONObject(file.readText()).optInt("dexVersion", -1) }.getOrDefault(-1)
+    return value.takeIf { it > 0 }
 }
 
 internal fun writeProjectMeta(projectDir: File, extra: JSONObject) {

@@ -682,6 +682,8 @@ fun EditorBody(
     onToggleWrap: () -> Unit = {},
     dirty: Boolean = false,
     onTab: (Int) -> Unit = {},
+    onAsk: (() -> Unit)? = null,
+    assistant: (@Composable () -> Unit)? = null,
     codeSlot: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -722,6 +724,7 @@ fun EditorBody(
             TextButtonQuiet("Redo", onRedo)
             TextButtonQuiet("Save", onSave)
             TextButtonQuiet(if (wrap) "Wrap on" else "Wrap", onToggleWrap)
+            if (onAsk != null) TextButtonQuiet("Ask", onAsk)
             if (javaToggle != null) TextButtonQuiet(javaToggle, onJava)
         }
         Hairline()
@@ -749,6 +752,17 @@ fun EditorBody(
             Box(Modifier.weight(1f).fillMaxWidth()) { codeSlot() }
         } else {
             CodeView(code, language, Modifier.weight(1f).fillMaxWidth(), wrap)
+        }
+        if (assistant != null) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .height(240.dp)
+                    .background(MaterialTheme.colorScheme.surface),
+            ) {
+                Hairline()
+                assistant()
+            }
         }
     }
 }

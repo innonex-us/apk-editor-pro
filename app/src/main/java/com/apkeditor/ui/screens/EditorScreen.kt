@@ -2,7 +2,10 @@ package com.apkeditor.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -66,6 +69,7 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
     var replacement by remember { mutableStateOf("") }
     var wrap by remember(settings.wordWrap) { mutableStateOf(settings.wordWrap) }
     var findHit by remember(file) { mutableIntStateOf(-1) }
+    var aiOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val horizontal = rememberScrollState()
@@ -140,6 +144,10 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
         onToggleWrap = { wrap = !wrap },
         dirty = doc?.dirty == true,
         onTab = { indexTab -> tabs.getOrNull(indexTab)?.let { selected = it } },
+        onAsk = { aiOpen = !aiOpen },
+        assistant = if (aiOpen) {
+            { EditorAiPanel(file, doc, windowStart, window) }
+        } else null,
         codeSlot = {
             if (!ready) {
                 com.apkeditor.ui.LoadingLine("Indexing lines")
@@ -170,6 +178,93 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
             }
         },
     )
+}
+
+@Composable
+private fun EditorAiPanel(file: File, doc: EditableText?, windowStart: Int, window: List<String>) {
+    val context = LocalContext.current
+    val store = remember { com.apkeditor.assistant.NvidiaKeyStore(context) }
+    val client = remember { com.apkeditor.assistant.NvidiaClient() }
+    val scope = rememberCoroutineScope()
+    var answer by remember { mutableStateOf(if (store.hasKey()) "" else "Add an NVIDIA API key in Settings.") }
+    var prompt by remember { mutableStateOf("") }
+    var proposal by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun excerpt(): String = window.joinToString("\n").take(12_000)
+    fun ask(action: String, extra: String) {
+        if (!store.hasKey()) {
+            answer = "Add an NVIDIA API key in Settings."
+            return
+        }
+        if (window.isEmpty()) {
+            answer = "The file window is still loading."
+            return
+        }
+        answer = ""
+        proposal = null
+        busy = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                val messages = listOf(
+                    com.apkeditor.assistant.ChatLine(
+                        "system",
+                        "You are inside the APK Editor code view. Do not claim a file was written. " +
+                            "If you propose a replacement for the excerpt, end with a line ---PROPOSAL--- then the full replacement text, then a line ---END---.",
+                    ),
+                    com.apkeditor.assistant.ChatLine(
+                        "user",
+                        "Path: ${file.path}\nType: ${file.extension}\nAction: $action\n$extra\n\nExcerpt:\n${excerpt()}",
+                    ),
+                )
+                val buffer = StringBuilder()
+                client.complete(store, messages) { delta ->
+                    buffer.append(delta)
+                    val visible = buffer.toString().substringBefore("---PROPOSAL---")
+                    scope.launch(Dispatchers.Main) { answer = visible }
+                }
+                val full = buffer.toString()
+                val proposed = full.substringAfter("---PROPOSAL---", "").substringBefore("---END---").trim().ifBlank { null }
+                withContext(Dispatchers.Main) {
+                    proposal = proposed
+                    busy = false
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    answer = t.message ?: "The assistant stopped."
+                    busy = false
+                    context.graph().ui.show(answer)
+                }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(com.apkeditor.ui.theme.Space.x3)) {
+        Text("Assistant", style = androidx.compose.material3.MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(com.apkeditor.ui.theme.Space.x2)) {
+            com.apkeditor.ui.Choice("Explain", false) { ask("Explain this code", "") }
+            com.apkeditor.ui.Choice("Bugs", false) { ask("Find bugs and security issues", "") }
+            com.apkeditor.ui.Choice("Suggest fix", false) { ask("Suggest a fix", "Propose a replacement only if one is justified.") }
+        }
+        com.apkeditor.ui.Field(prompt, { prompt = it }, "Ask about this file", Modifier.padding(top = com.apkeditor.ui.theme.Space.x2))
+        com.apkeditor.ui.QuietButton("Ask", Modifier.padding(top = com.apkeditor.ui.theme.Space.x2)) { ask("Answer the question", prompt) }
+        if (busy) com.apkeditor.ui.LoadingLine("Streaming")
+        if (answer.isNotBlank()) {
+            Text(answer.take(4000), style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = com.apkeditor.ui.theme.Space.x2))
+        }
+        proposal?.let { next ->
+            Text("Proposed edit", style = androidx.compose.material3.MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = com.apkeditor.ui.theme.Space.x2))
+            Text(next.take(1500), style = CodeStyle)
+            com.apkeditor.ui.PrimaryButton("Apply", Modifier.padding(top = com.apkeditor.ui.theme.Space.x2)) {
+                val current = doc
+                if (current == null || !current.editable) {
+                    context.graph().ui.show("This file is read-only. Nothing was written.")
+                    return@PrimaryButton
+                }
+                current.replaceRange(windowStart, window.size, next.lines())
+                context.graph().ui.show("Applied in the editor. Save to write the file.")
+                proposal = null
+            }
+        }
+    }
 }
 
 private fun colorLine(line: String, extension: String, palette: com.apkeditor.ui.theme.EditorPalette): androidx.compose.ui.text.AnnotatedString {

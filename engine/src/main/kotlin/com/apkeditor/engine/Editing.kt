@@ -135,7 +135,7 @@ fun readApiLevel(manifest: File): Int {
     val xml = manifest.readText()
     val target = Regex("""android:targetSdkVersion\s*=\s*"(\d+)"""").find(xml)?.groupValues?.get(1)?.toIntOrNull()
     val min = Regex("""android:minSdkVersion\s*=\s*"(\d+)"""").find(xml)?.groupValues?.get(1)?.toIntOrNull()
-    return (target ?: min ?: 34).coerceIn(1, 36)
+    return (target ?: min ?: 34).coerceAtLeast(1)
 }
 
 private fun rewriteManifestPackage(xml: String, old: String, newPackage: String): String {

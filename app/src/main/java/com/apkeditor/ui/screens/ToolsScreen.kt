@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -62,6 +64,7 @@ private val tools = listOf(
     "debloat" to "Optional system packages",
     "monitor" to "Resource monitor",
     "trash" to "Recycle bin",
+    "deep" to "Deep scan",
     "calls" to "Calls and messages",
 )
 
@@ -80,27 +83,33 @@ private val optionalPackages = listOf(
 fun ToolsScreen(wide: Boolean) {
     var selected by remember { mutableStateOf("") }
     if (!wide) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Text("Tools", style = MaterialTheme.typography.headlineSmall)
-            Panel(Modifier.padding(top = 12.dp)) {
-                tools.forEachIndexed { index, tool ->
-                    if (index > 0) Hairline()
-                    QuietRow(tool.second, onClick = { selected = if (selected == tool.first) "" else tool.first })
-                    if (selected == tool.first) ToolBody(tool.first)
+        Column(Modifier.fillMaxSize()) {
+            com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter()).padding(bottom = com.apkeditor.ui.theme.Space.x8)) {
+                Panel(Modifier.padding(top = com.apkeditor.ui.theme.Space.x4)) {
+                    tools.forEachIndexed { index, tool ->
+                        if (index > 0) Hairline()
+                        QuietRow(tool.second, onClick = { selected = if (selected == tool.first) "" else tool.first })
+                        if (selected == tool.first) Column(Modifier.padding(horizontal = com.apkeditor.ui.theme.Space.x3, vertical = com.apkeditor.ui.theme.Space.x2)) { ToolBody(tool.first) }
+                    }
                 }
             }
         }
     } else {
         Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(0.34f).verticalScroll(rememberScrollState()).padding(20.dp)) {
-                Text("Tools", style = MaterialTheme.typography.headlineSmall)
-                tools.forEach { tool ->
-                    QuietRow(tool.second, onClick = { selected = tool.first })
-                    Hairline()
+            Column(Modifier.weight(0.34f)) {
+                com.apkeditor.ui.ScreenHeader("Tools", "Workbench")
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter())) {
+                    tools.forEach { tool ->
+                        QuietRow(tool.second, onClick = { selected = tool.first })
+                        Hairline()
+                    }
                 }
             }
-            Column(Modifier.weight(0.66f).verticalScroll(rememberScrollState()).padding(20.dp)) {
-                ToolBody(selected)
+            Column(Modifier.weight(0.66f).verticalScroll(rememberScrollState())) {
+                if (selected.isBlank()) {
+                    com.apkeditor.ui.EmptyState("Choose a tool", "The list on the left is every tool. Wide screens keep the list and the tool together.", Icons.Outlined.Build)
+                } else ToolBody(selected)
             }
         }
     }
@@ -121,6 +130,7 @@ private fun ToolBody(id: String) {
         "debloat" -> DebloatTool()
         "monitor" -> MonitorTool()
         "trash" -> TrashTool()
+        "deep" -> DeepScanTool()
         "calls" -> CallsTool()
     }
 }
@@ -139,8 +149,8 @@ private fun AnalyzeTool() {
             result.onSuccess { report = it }.onFailure { error = it.message }
         }
     }
-    Text("Analyzer", style = MaterialTheme.typography.titleLarge)
-    TextButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Choose package") }
+    Text("Analyzer", style = MaterialTheme.typography.titleMedium)
+    com.apkeditor.ui.QuietButton("Choose package") { pick.launch(arrayOf("*/*")) }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     report?.let { item ->
         Text("${item.packageName}  ·  risk ${item.riskScore}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
@@ -174,14 +184,14 @@ private fun CompareTool() {
         val file = copyToCache(context, uri)
         if (which) left = file else right = file
     }
-    Text("Compare", style = MaterialTheme.typography.titleLarge)
-    Row {
-        TextButton(onClick = { which = true; pick.launch(arrayOf("*/*")) }) { Text(left?.name ?: "Left package") }
-        TextButton(onClick = { which = false; pick.launch(arrayOf("*/*")) }) { Text(right?.name ?: "Right package") }
+    Text("Compare", style = MaterialTheme.typography.titleMedium)
+    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+        com.apkeditor.ui.QuietButton(left?.name ?: "Left package") { which = true; pick.launch(arrayOf("*/*")) }
+        com.apkeditor.ui.QuietButton(right?.name ?: "Right package") { which = false; pick.launch(arrayOf("*/*")) }
     }
-    TextButton(onClick = {
-        val a = left ?: return@TextButton
-        val b = right ?: return@TextButton
+    com.apkeditor.ui.PrimaryButton("Compare files", Modifier.padding(top = 8.dp)) {
+        val a = left ?: return@PrimaryButton
+        val b = right ?: return@PrimaryButton
         scope.launch {
             text = withContext(Dispatchers.IO) {
                 val report = ApkCompare.compare(a, b, smali = false)
@@ -196,7 +206,7 @@ private fun CompareTool() {
                 }
             }
         }
-    }) { Text("Compare files") }
+    }
     if (text.isNotBlank()) MonoBlock(text, Modifier.padding(top = 8.dp))
 }
 
@@ -210,7 +220,7 @@ private fun PatchTool() {
     var replace by remember { mutableStateOf("") }
     var glob by remember { mutableStateOf("*.smali") }
     var message by remember { mutableStateOf("Recipes are your own find-and-replace scripts. License bypass and signature spoof presets are not included.") }
-    Text("Patches", style = MaterialTheme.typography.titleLarge)
+    Text("Patches", style = MaterialTheme.typography.titleMedium)
     Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
     recipes.forEach { recipe ->
         QuietRow(recipe.name, "${recipe.glob}  ${recipe.find}", onClick = {
@@ -219,26 +229,35 @@ private fun PatchTool() {
             else message = "Updated ${PatchEngine.apply(project.dir(context), recipe)} files in ${project.name}."
         })
     }
-    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Recipe name") }, singleLine = true)
-    OutlinedTextField(glob, { glob = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("File match") }, singleLine = true)
-    OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Find") })
-    OutlinedTextField(replace, { replace = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Replace") })
-    TextButton(onClick = {
-        if (name.isBlank() || find.isBlank()) return@TextButton
+    com.apkeditor.ui.Field(name, { name = it }, "Recipe name")
+    com.apkeditor.ui.Field(glob, { glob = it }, "File match", Modifier.padding(top = 8.dp))
+    com.apkeditor.ui.Field(find, { find = it }, "Find", Modifier.padding(top = 8.dp), singleLine = false)
+    com.apkeditor.ui.Field(replace, { replace = it }, "Replace", Modifier.padding(top = 8.dp), singleLine = false)
+    com.apkeditor.ui.PrimaryButton("Save recipe", Modifier.padding(top = 8.dp)) {
+        if (name.isBlank() || find.isBlank()) return@PrimaryButton
         val recipe = PatchRecipe(UUID.randomUUID().toString().take(8), name, "", glob, find, replace, false)
         recipes = recipes + recipe
         writeRecipes(file, recipes)
         name = ""; find = ""; replace = ""
-    }) { Text("Save recipe") }
+    }
     SectionLabel("Search smali")
     var query by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf("") }
-    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Class, method, or text") }, singleLine = true)
-    TextButton(onClick = {
-        val project = context.graph().projects.list().firstOrNull() ?: return@TextButton
-        val found = DexSearch.search(project.dir(context), query, regex = false, declarationsOnly = false)
-        hits = found.take(40).joinToString("\n") { "${File(it.file).name}:${it.line}  ${it.text}" }.ifBlank { "No matches." }
-    }) { Text("Search newest project") }
+    val scope = rememberCoroutineScope()
+    com.apkeditor.ui.Field(query, { query = it }, "Class, method, or text")
+    com.apkeditor.ui.QuietButton("Search newest project", Modifier.padding(top = 8.dp)) {
+        scope.launch {
+            val project = context.graph().projects.list().firstOrNull()
+            if (project == null) {
+                hits = "Open a project first."
+                return@launch
+            }
+            hits = withContext(Dispatchers.IO) {
+                val found = DexSearch.search(project.dir(context), query, regex = false, declarationsOnly = false)
+                found.take(40).joinToString("\n") { "${File(it.file).name}:${it.line}  ${it.text}" }.ifBlank { "No matches." }
+            }
+        }
+    }
     if (hits.isNotBlank()) MonoBlock(hits)
 }
 
@@ -254,8 +273,8 @@ private fun NativeTool() {
             libs = withContext(Dispatchers.IO) { NativeLibs.inspect(file) }
         }
     }
-    Text("Native libraries", style = MaterialTheme.typography.titleLarge)
-    TextButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Choose package") }
+    Text("Native libraries", style = MaterialTheme.typography.titleMedium)
+    com.apkeditor.ui.QuietButton("Choose package") { pick.launch(arrayOf("*/*")) }
     libs.groupBy { it.abi }.forEach { (abi, group) ->
         SectionLabel("$abi  ·  ${formatSize(group.sumOf { it.bytes })}")
         group.forEach { lib ->
@@ -265,13 +284,13 @@ private fun NativeTool() {
     }
     var drop by remember { mutableStateOf(setOf<String>()) }
     libs.map { it.abi }.distinct().forEach { abi ->
-        TextButton(onClick = { drop = if (abi in drop) drop - abi else drop + abi }) {
-            Text(if (abi in drop) "Keep $abi out" else "Drop $abi")
+        com.apkeditor.ui.QuietButton(if (abi in drop) "Keep $abi out" else "Drop $abi", Modifier.padding(top = 4.dp)) {
+            drop = if (abi in drop) drop - abi else drop + abi
         }
     }
-    TextButton(onClick = {
+    com.apkeditor.ui.QuietButton("Remove dropped ABIs", Modifier.padding(top = 8.dp)) {
         val project = context.graph().projects.list().firstOrNull()
-        if (project == null || drop.isEmpty()) return@TextButton
+        if (project == null || drop.isEmpty()) return@QuietButton
         var removed = 0
         drop.forEach { abi ->
             project.dir(context).walkTopDown().filter { it.isDirectory && it.name == abi && it.parentFile?.name == "lib" }.forEach {
@@ -280,7 +299,7 @@ private fun NativeTool() {
             }
         }
         libs = emptyList()
-    }) { Text("Remove dropped ABIs from the newest project") }
+    }
 }
 
 @Composable
@@ -291,11 +310,11 @@ private fun IntentTool() {
     var data by remember { mutableStateOf("https://example.com") }
     var component by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    Text("Intent tester", style = MaterialTheme.typography.titleLarge)
-    OutlinedTextField(action, { action = it }, Modifier.fillMaxWidth(), label = { Text("Action") }, singleLine = true)
-    OutlinedTextField(data, { data = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Data") }, singleLine = true)
-    OutlinedTextField(component, { component = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Component pkg/class") }, singleLine = true)
-    TextButton(onClick = {
+    Text("Intent tester", style = MaterialTheme.typography.titleMedium)
+    com.apkeditor.ui.Field(action, { action = it }, "Action")
+    com.apkeditor.ui.Field(data, { data = it }, "Data", Modifier.padding(top = 8.dp))
+    com.apkeditor.ui.Field(component, { component = it }, "Component pkg/class", Modifier.padding(top = 8.dp))
+    com.apkeditor.ui.PrimaryButton("Send", Modifier.padding(top = 8.dp)) {
         runCatching {
             val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (data.isNotBlank()) intent.data = Uri.parse(data)
@@ -306,8 +325,8 @@ private fun IntentTool() {
             }
             context.startActivity(intent)
         }.onFailure { message = it.message ?: "Could not send the intent" }
-    }) { Text("Send") }
-    TextButton(onClick = {
+    }
+    com.apkeditor.ui.QuietButton("Send with Shizuku or root", Modifier.padding(top = 8.dp)) {
         val cmd = buildString {
             append("am start -a ").append(action)
             if (data.isNotBlank()) append(" -d ").append(data)
@@ -317,7 +336,7 @@ private fun IntentTool() {
             val result = context.graph().elevation.exec(cmd)
             message = listOf(result.out, result.err).filter { it.isNotBlank() }.joinToString("\n").ifBlank { "Exit ${result.code}" }
         }
-    }) { Text("Send with Shizuku or root") }
+    }
     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -346,9 +365,9 @@ private fun OptimizeTool() {
             message = "Wrote ${out.absolutePath} (${out.length()} bytes)"
         }
     }
-    Text("Optimizer", style = MaterialTheme.typography.titleLarge)
+    Text("Optimizer", style = MaterialTheme.typography.titleMedium)
     Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-    TextButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("Optimize and sign") }
+    com.apkeditor.ui.PrimaryButton("Optimize and sign") { pick.launch(arrayOf("*/*")) }
 }
 
 @Composable
@@ -357,14 +376,14 @@ private fun ShellTool(title: String, preset: String) {
     var command by remember { mutableStateOf(preset) }
     var output by remember { mutableStateOf("Shizuku or root runs the command. Nothing here is sent off the device.") }
     val scope = rememberCoroutineScope()
-    Text(title, style = MaterialTheme.typography.titleLarge)
-    OutlinedTextField(command, { command = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Command") })
-    TextButton(onClick = {
+    Text(title, style = MaterialTheme.typography.titleMedium)
+    com.apkeditor.ui.Field(command, { command = it }, "Command", Modifier.padding(top = 8.dp), singleLine = false)
+    com.apkeditor.ui.PrimaryButton("Run", Modifier.padding(top = 8.dp)) {
         scope.launch {
             val result = context.graph().elevation.exec(command)
             output = listOf(result.out, result.err).filter { it.isNotBlank() }.joinToString("\n").ifBlank { "Exit ${result.code}" }
         }
-    }) { Text("Run") }
+    }
     MonoBlock(output, Modifier.padding(top = 8.dp))
 }
 
@@ -374,14 +393,14 @@ private fun DebloatTool() {
     var selected by remember { mutableStateOf(setOf<String>()) }
     var output by remember { mutableStateOf("Disable is reversible with pm enable. Nothing is selected until you choose it.") }
     val scope = rememberCoroutineScope()
-    Text("Optional packages", style = MaterialTheme.typography.titleLarge)
+    Text("Optional packages", style = MaterialTheme.typography.titleMedium)
     Text(output, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
     optionalPackages.forEach { (pkg, label) ->
         QuietRow(label, pkg, trailing = if (pkg in selected) "Selected" else "", onClick = {
             selected = if (pkg in selected) selected - pkg else selected + pkg
         })
     }
-    TextButton(onClick = {
+    com.apkeditor.ui.QuietButton("Disable selected", Modifier.padding(top = 8.dp)) {
         scope.launch {
             val lines = selected.map { pkg ->
                 val result = context.graph().elevation.exec("pm disable-user --user 0 $pkg")
@@ -389,7 +408,7 @@ private fun DebloatTool() {
             }
             output = lines.joinToString("\n").ifBlank { "Nothing selected." }
         }
-    }) { Text("Disable selected") }
+    }
 }
 
 private fun copyToCache(context: android.content.Context, uri: android.net.Uri): File {

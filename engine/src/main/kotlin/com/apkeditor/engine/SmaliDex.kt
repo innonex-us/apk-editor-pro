@@ -18,12 +18,14 @@ import java.util.zip.ZipEntry
 internal class SmaliDexDecoder(
     private val apiLevel: Int,
     private val log: (String) -> Unit,
+    private val onDexVersion: (Int) -> Unit = {},
 ) : DexDecoder {
     override fun decodeDex(source: DexFileInputSource, mainDirectory: File) {
         val name = source.alias.substringAfterLast('/')
         val tmp = File.createTempFile("dex-", ".dex")
         try {
             source.write(tmp)
+            DexVersions.readHeader(tmp)?.let(onDexVersion)
             val outDir = File(mainDirectory, smaliDirForDex(name))
             outDir.mkdirs()
             val ok = SmaliPipeline.disassemble(tmp, outDir, apiLevel)
@@ -42,6 +44,7 @@ internal class SmaliDexDecoder(
 
 internal class SmaliDexEncoder(
     private val apiLevel: Int,
+    private val originalDexVersion: Int?,
     private val log: (String) -> Unit,
 ) : DexEncoder {
     override fun buildDexFiles(encoder: ApkModuleEncoder, mainDirectory: File): List<InputSource> {
@@ -58,7 +61,7 @@ internal class SmaliDexEncoder(
             val files = dir.walkTopDown().filter { it.isFile && it.extension == "smali" }.map { it.absolutePath }.toList()
             if (files.isEmpty()) continue
             log("Assembling ${files.size} smali files into $dexName")
-            if (!SmaliPipeline.assemble(files, out, apiLevel)) {
+            if (!SmaliPipeline.assemble(files, out, apiLevel, originalDexVersion, log)) {
                 throw java.io.IOException("smali assemble failed for ${dir.name}")
             }
             val input = FileInputSource(out, dexName)
@@ -72,20 +75,46 @@ internal class SmaliDexEncoder(
 object SmaliPipeline {
     fun disassemble(dex: File, outDir: File, apiLevel: Int): Boolean {
         outDir.mkdirs()
+        val header = DexVersions.readHeader(dex)
+        val opcodes = if (header != null) {
+            Opcodes.forDexVersion(header)
+        } else {
+            Opcodes.forApi(DexVersions.resolve(apiLevel, null).apiLevel)
+        }
         val options = BaksmaliOptions().apply {
-            this.apiLevel = apiLevel
+            this.apiLevel = opcodes.api
             debugInfo = true
             localsDirective = true
         }
-        val file = DexFileFactory.loadDexFile(dex, Opcodes.forApi(apiLevel))
+        val file = DexFileFactory.loadDexFile(dex, opcodes)
         return Baksmali.disassembleDexFile(file, outDir, 1, options)
     }
 
-    fun assemble(smaliFiles: List<String>, outDex: File, apiLevel: Int): Boolean {
+    fun assemble(
+        smaliFiles: List<String>,
+        outDex: File,
+        apiLevel: Int,
+        originalDexVersion: Int? = null,
+        log: (String) -> Unit = {},
+    ): Boolean {
+        val target = DexVersions.resolve(apiLevel, originalDexVersion)
+        if (target.fallback) log(DexVersions.fallbackLine(target))
+        return try {
+            writeDex(smaliFiles, outDex, target.dexVersion)
+        } catch (error: IllegalArgumentException) {
+            if (target.dexVersion == DexVersions.DEFAULT_DEX || "dexVersion" !in (error.message ?: "")) throw error
+            val fallback = DexVersions.resolve(DexVersions.DEFAULT_API, null)
+            log("Target API $apiLevel unsupported by bundled smali; building dex as version ${DexVersions.dexLabel(fallback.dexVersion)}")
+            writeDex(smaliFiles, outDex, fallback.dexVersion)
+        }
+    }
+
+    private fun writeDex(smaliFiles: List<String>, outDex: File, dexVersion: Int): Boolean {
         outDex.parentFile?.mkdirs()
         if (outDex.exists()) outDex.delete()
+        val opcodes = Opcodes.forDexVersion(dexVersion)
         val options = SmaliOptions().apply {
-            this.apiLevel = apiLevel
+            this.apiLevel = opcodes.api
             outputDexFile = outDex.absolutePath
             jobs = 1
             verboseErrors = true
