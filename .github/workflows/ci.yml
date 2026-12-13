@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
 
+env:
+  GH_OWNER: mrokonuzzaman040
+  GH_REPO: apk-editor-pro
+
 jobs:
   build:
     runs-on: ubuntu-latest

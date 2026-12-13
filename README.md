@@ -2,11 +2,11 @@
 
 APK Editor is an on-device Android workbench for opening an installed app or a package file, changing it, and rebuilding a signed APK. Decoding, smali, resource rebuilds, alignment, and signing all run on the phone. Nothing is uploaded.
 
-The release checker looks at GitHub Releases for `mrokonuzzaman040/apk-editor`. That owner and repository are the defaults in `version.properties` and can be changed in Settings.
+The release checker looks at GitHub Releases for `mrokonuzzaman040/apk-editor-pro`. That owner and repository are the defaults in `version.properties` and can be changed in Settings.
 
 ## Install
 
-1. Download `apk-editor-<version>.apk` from the GitHub Release, or build it with `./gradlew :app:assembleRelease`.
+1. Download `apk-editor-pro-<version>.apk` from the GitHub Release, or build it with `./gradlew :app:assembleRelease`.
 2. Allow installs from this source (Settings can open that screen).
 3. Install the APK. The included signing key is a public test key (`keystore/apkeditor.p12`, alias and password `apkeditor`). Use your own keystore, as described in `RELEASING.md`, before you rely on in-place updates.
 

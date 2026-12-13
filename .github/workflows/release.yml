@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_OWNER: mrokonuzzaman040
+  GH_REPO: apk-editor-pro
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -67,11 +71,13 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_OWNER: mrokonuzzaman040
+          GH_REPO: apk-editor-pro
         run: |
           APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-          cp "$APK" "apk-editor-${GITHUB_REF_NAME#v}.apk"
+          cp "$APK" "apk-editor-pro-${GITHUB_REF_NAME#v}.apk"
           gh release create "$GITHUB_REF_NAME" \
-            "apk-editor-${GITHUB_REF_NAME#v}.apk" \
-            --repo "${{ github.repository }}" \
+            "apk-editor-pro-${GITHUB_REF_NAME#v}.apk" \
+            --repo "$GH_OWNER/$GH_REPO" \
             --title "$GITHUB_REF_NAME" \
             --notes-file "$RUNNER_TEMP/notes.md"
