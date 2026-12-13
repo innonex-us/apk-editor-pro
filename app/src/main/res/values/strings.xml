@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">APK Editor</string>
+    <string name="channel_builds">Builds</string>
+    <string name="channel_builds_desc">Progress for decode, rebuild, and install work</string>
+    <string name="channel_updates">Updates</string>
+    <string name="channel_updates_desc">Notices when a newer release is available</string>
+    <string name="notify_build_title">APK Editor</string>
+    <string name="notify_update_title">Update available</string>
+</resources>

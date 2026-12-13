@@ -1,0 +1,56 @@
+package com.apkeditor.core
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import com.apkeditor.R
+import java.io.File
+
+class ApkEditorApp : Application() {
+    lateinit var graph: AppGraph
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        graph = AppGraph(this)
+        graph.notifier.ensureChannels()
+        FirebaseSupport.install(this)
+    }
+}
+
+class AppGraph(val app: Application) {
+    val projects = ProjectIndex(app)
+    val settings = SettingsStore(app)
+    val notifier = Notifier(app)
+    val elevation = Elevation(app)
+    val keys = KeystoreStore(app)
+    val outputDir: File = File(app.getExternalFilesDir(null), "output").apply { mkdirs() }
+    val importDir: File = File(app.filesDir, "imports").apply { mkdirs() }
+}
+
+fun Context.graph(): AppGraph = (applicationContext as ApkEditorApp).graph
+
+class Notifier(private val context: Context) {
+    fun ensureChannels() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_BUILDS, context.getString(R.string.channel_builds), NotificationManager.IMPORTANCE_LOW).apply {
+                description = context.getString(R.string.channel_builds_desc)
+                setShowBadge(false)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_UPDATES, context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = context.getString(R.string.channel_updates_desc)
+            },
+        )
+    }
+
+    companion object {
+        const val CHANNEL_BUILDS = "builds"
+        const val CHANNEL_UPDATES = "updates"
+    }
+}

@@ -1,0 +1,102 @@
+package com.apkeditor.engine
+
+import com.reandroid.apk.APKLogger
+import com.reandroid.apk.ApkModule
+import com.reandroid.apk.ApkModuleXmlDecoder
+import com.reandroid.apk.ApkModuleXmlEncoder
+import com.reandroid.json.JSONObject
+import java.io.File
+
+class ProjectCodec(
+    private val log: (String) -> Unit = {},
+) {
+    fun decode(apk: File, projectDir: File) {
+        if (projectDir.exists()) {
+            projectDir.listFiles()?.forEach { child ->
+                if (child.name != "snapshots") child.deleteRecursively()
+            }
+        } else {
+            projectDir.mkdirs()
+        }
+        val module = ApkModule.loadApkFile(apk)
+        try {
+            module.setAPKLogger(logger())
+            val api = runCatching { prepareFramework(module) }.getOrDefault(34)
+            val decoder = ApkModuleXmlDecoder(module)
+            decoder.setApkLogger(logger())
+            decoder.setDexDecoder(SmaliDexDecoder(api, log))
+            log("Decoding ${apk.name}")
+            decoder.decode(projectDir)
+            File(projectDir, "signatures").deleteRecursively()
+            stripSignatureFiles(File(projectDir, "root"))
+            val manifest = File(projectDir, "AndroidManifest.xml")
+            val pkg = if (manifest.isFile) readPackageName(manifest.readText()) else module.packageName
+            writeProjectMeta(
+                projectDir,
+                JSONObject()
+                    .put("sourceName", apk.name)
+                    .put("packageName", pkg ?: "")
+                    .put("decodedAt", System.currentTimeMillis()),
+            )
+            log("Project ready at ${projectDir.name}")
+        } finally {
+            module.close()
+        }
+    }
+
+    fun build(projectDir: File, outputApk: File) {
+        File(projectDir, "signatures").deleteRecursively()
+        stripSignatureFiles(File(projectDir, "root"))
+        val api = readApiLevel(File(projectDir, "AndroidManifest.xml"))
+        val encoder = ApkModuleXmlEncoder()
+        encoder.setApkLogger(logger())
+        encoder.setDexEncoder(SmaliDexEncoder(api, log))
+        log("Compiling project")
+        encoder.scanDirectory(projectDir)
+        val module = encoder.apkModule
+        try {
+            outputApk.parentFile?.mkdirs()
+            if (outputApk.exists()) outputApk.delete()
+            module.writeApk(outputApk)
+            log("Wrote ${outputApk.name} (${outputApk.length()} bytes)")
+        } finally {
+            runCatching { module.close() }
+        }
+    }
+
+    private fun prepareFramework(module: ApkModule): Int {
+        val version = runCatching { module.androidFrameworkVersion }.getOrNull()
+        runCatching { module.initializeAndroidFramework(version) }
+            .onFailure { log("Framework note: ${it.message}") }
+        val manifest = module.androidManifest
+        return manifest?.targetSdkVersion ?: manifest?.minSdkVersion ?: version ?: 34
+    }
+
+    private fun logger() = object : APKLogger {
+        override fun logMessage(msg: String) = log(msg)
+        override fun logError(msg: String?, tr: Throwable?) {
+            log(listOfNotNull(msg, tr?.message).joinToString(": "))
+        }
+        override fun logVerbose(msg: String) = Unit
+    }
+}
+
+internal fun writeProjectMeta(projectDir: File, extra: JSONObject) {
+    val file = File(projectDir, "apkeditor.json")
+    val base = if (file.isFile) runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() } else JSONObject()
+    for (key in extra.keys()) base.put(key, extra.get(key))
+    file.writeText(base.toString(2))
+}
+
+internal fun stripSignatureFiles(root: File) {
+    val meta = File(root, "META-INF")
+    if (!meta.isDirectory) return
+    meta.listFiles()?.forEach { file ->
+        val name = file.name.uppercase()
+        if (name == "MANIFEST.MF" || name.endsWith(".SF") || name.endsWith(".RSA") ||
+            name.endsWith(".DSA") || name.endsWith(".EC")
+        ) {
+            file.delete()
+        }
+    }
+}

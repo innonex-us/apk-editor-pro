@@ -1,0 +1,7 @@
+-keep class com.apkeditor.ElevatedShellService { *; }
+-keep class com.apkeditor.IElevatedShell { *; }
+-keep class com.apkeditor.IElevatedShell$* { *; }
+-keep class com.reandroid.** { *; }
+-keep class com.android.tools.smali.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn com.android.tools.smali.**
