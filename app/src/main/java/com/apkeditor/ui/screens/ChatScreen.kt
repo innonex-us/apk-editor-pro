@@ -2,6 +2,7 @@ package com.apkeditor.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -105,75 +106,68 @@ fun ChatScreen(projectId: String?, focusFile: String, onJob: (java.util.UUID) ->
             }
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(if (projectId == null) "Assistant" else "Assistant · project", style = MaterialTheme.typography.titleLarge)
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            NvidiaKeyStore.MODELS.forEach { item ->
-                FilterChip(
-                    selected = model == item && customModel.isBlank(),
-                    onClick = { model = item; customModel = ""; store.setModel(item) },
-                    label = { Text(item.substringAfterLast('/').take(18), style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.padding(end = 6.dp),
+    val visible = lines.filter { it.role != "tool" && it.toolCalls == null && it.content.isNotBlank() }
+    val proposal = proposals.firstOrNull()
+    com.apkeditor.ui.studio.ChatBody(
+        titled = projectId != null,
+        model = if (customModel.isNotBlank()) customModel else model.substringAfterLast('/'),
+        hasKey = store.hasKey(),
+        busy = busy,
+        error = error,
+        messages = visible.map { com.apkeditor.ui.studio.ChatMessage(it.role, it.content) },
+        proposal = proposal?.let { com.apkeditor.ui.studio.ProposalUi(it.title, it.diff.take(2000)) },
+        input = input,
+        onInput = { input = it },
+        onSend = {
+            if (busy) {
+                client.cancel(); job?.cancel(); busy = false
+            } else send(input)
+        },
+        onSuggest = { label ->
+            val prompt = when (label) {
+                "Find trackers" -> "Analyze and list ad and tracker SDKs. Do not modify files."
+                "Make it debuggable" -> "Propose setting android:debuggable to true. Wait for confirmation."
+                else -> "Analyze the open project and explain its package, permissions, and components. Do not modify files."
+            }
+            send(if (focusFile.isBlank()) prompt else "$prompt\nFocus file: $focusFile")
+        },
+        onApply = {
+            val current = proposal ?: return@ChatBody
+            val result = AssistantTools.apply(context, projectDir, current) { id ->
+                val request = com.apkeditor.work.pipelineRequest(
+                    androidx.work.workDataOf("op" to "build", "projectId" to id, "name" to id),
                 )
+                androidx.work.WorkManager.getInstance(context).enqueue(request)
+                onJob(request.id)
             }
-        }
-        OutlinedTextField(customModel, { customModel = it }, Modifier.fillMaxWidth(), label = { Text("Model id") }, singleLine = true, placeholder = { Text(model) })
-        Row {
-            OutlinedTextField(temperature, { temperature = it }, Modifier.weight(1f).padding(end = 8.dp), label = { Text("Temperature") }, singleLine = true)
-            OutlinedTextField(maxTokens, { maxTokens = it }, Modifier.weight(1f), label = { Text("Max tokens") }, singleLine = true)
-        }
-        if (!store.hasKey()) Text("Add an NVIDIA API key in Settings before sending.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp)) }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
-        LazyColumn(state = listState, modifier = Modifier.weight(1f).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(lines.filter { it.role != "tool" && it.toolCalls == null && it.content.isNotBlank() }) { line ->
-                MessageBlock(line.role, line.content)
-            }
-            items(proposals, key = { it.id }) { proposal ->
-                Panel {
-                    Text(proposal.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                    MonoBlock(proposal.diff.take(2000), Modifier.padding(vertical = 8.dp))
-                    Row {
-                        TextButton(onClick = {
-                            val result = AssistantTools.apply(context, projectDir, proposal) { id ->
-                                val request = com.apkeditor.work.pipelineRequest(
-                                    androidx.work.workDataOf("op" to "build", "projectId" to id, "name" to id),
-                                )
-                                androidx.work.WorkManager.getInstance(context).enqueue(request)
-                                onJob(request.id)
-                            }
-                            proposals.remove(proposal)
-                            lines += ChatLine("assistant", result)
-                            persist()
-                        }) { Text("Apply") }
-                        TextButton(onClick = { proposals.remove(proposal) }) { Text("Dismiss") }
+            proposals.remove(current)
+            lines += ChatLine("assistant", result)
+            persist()
+        },
+        onDismissProposal = { proposal?.let { proposals.remove(it) } },
+        extra = {
+            Row(
+                Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NvidiaKeyStore.MODELS.forEach { item ->
+                    com.apkeditor.ui.Choice(item.substringAfterLast('/').take(22), model == item && customModel.isBlank()) {
+                        model = item
+                        customModel = ""
+                        store.setModel(item)
                     }
                 }
             }
-        }
-        Row(Modifier.padding(vertical = 6.dp)) {
-            listOf(
-                "Explain this APK" to "Analyze the open project and explain its package, permissions, and components. Do not modify files.",
-                "Find trackers" to "Analyze and list ad and tracker SDKs. Do not modify files.",
-                "Make it debuggable" to "Propose setting android:debuggable to true. Wait for confirmation.",
-                "Translate strings" to "Read strings and propose French translations with propose_string_edit. Do not apply them.",
-            ).forEach { (label, prompt) ->
-                TextButton(onClick = { send(if (focusFile.isBlank()) prompt else "$prompt\nFocus file: $focusFile") }) { Text(label) }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(input, { input = it }, Modifier.weight(1f), label = { Text("Message") })
-            if (busy) {
-                IconButton(onClick = { client.cancel(); job?.cancel(); busy = false }) { Icon(Icons.Outlined.Stop, contentDescription = "Stop") }
-            } else {
-                TextButton(onClick = { send(input) }) { Text("Send") }
-                TextButton(onClick = {
-                    val last = lines.lastOrNull { it.role == "user" }?.content ?: return@TextButton
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.apkeditor.ui.Field(temperature, { temperature = it }, "Temperature", Modifier.weight(1f))
+                com.apkeditor.ui.Field(maxTokens, { maxTokens = it }, "Max tokens", Modifier.weight(1f))
+                com.apkeditor.ui.QuietButton("Retry") {
+                    val last = lines.lastOrNull { it.role == "user" }?.content ?: return@QuietButton
                     send(last)
-                }) { Text("Retry") }
+                }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable

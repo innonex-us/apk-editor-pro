@@ -52,37 +52,18 @@ private fun ValuePane(projectDir: File, kind: String) {
     var locale by remember { mutableStateOf(grouped.keys.firstOrNull() ?: "values") }
     var rows by remember { mutableStateOf(grouped[locale].orEmpty()) }
     var localeName by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Text(
-            when (kind) {
-                "colors" -> "Colors"
-                "dimens" -> "Dimensions"
-                else -> "Strings"
-            },
-            style = MaterialTheme.typography.titleMedium,
-        )
-        FlowRow(Modifier.padding(vertical = 8.dp)) {
-            grouped.keys.forEach { key ->
-                FilterChip(selected = key == locale, onClick = { locale = key; rows = grouped[key].orEmpty() }, label = { Text(key) }, modifier = Modifier.padding(end = 6.dp))
-            }
-        }
-        rows.take(80).forEachIndexed { index, row ->
-            OutlinedTextField(
-                value = row.value,
-                onValueChange = { value -> rows = rows.toMutableList().also { it[index] = row.copy(value = value) } },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                label = { Text(row.name) },
-                singleLine = kind != "strings",
-            )
-        }
-        TextButton(onClick = {
-            rows.forEach { row -> ValueDocuments.writeValue(File(row.file), tag, row.name, row.value) }
-        }) { Text("Save values") }
-        if (kind == "strings") {
-            OutlinedTextField(localeName, { localeName = it }, Modifier.fillMaxWidth(), label = { Text("New locale, such as fr") }, singleLine = true)
-            TextButton(onClick = { runCatching { ValueDocuments.addLocale(projectDir, localeName) } }) { Text("Add locale") }
-        }
-    }
+    com.apkeditor.ui.studio.StringsBody(
+        locales = grouped.keys.toList(),
+        locale = locale,
+        rows = rows.take(40).map { com.apkeditor.ui.studio.StringRowUi(it.name, it.value) },
+        newLocale = localeName,
+        onLocale = { key -> locale = key; rows = grouped[key].orEmpty() },
+        onValue = { index, value -> rows = rows.toMutableList().also { if (index < it.size) it[index] = it[index].copy(value = value) } },
+        onNewLocale = { localeName = it },
+        onAddLocale = { runCatching { ValueDocuments.addLocale(projectDir, localeName) } },
+        onSave = { rows.forEach { row -> ValueDocuments.writeValue(File(row.file), tag, row.name, row.value) } },
+        embedded = true,
+    )
 }
 
 @Composable
@@ -124,23 +105,20 @@ private fun ManifestPane(projectDir: File) {
     var xml by remember { mutableStateOf(if (file.isFile) file.readText() else "") }
     var name by remember { mutableStateOf("") }
     val parts = ManifestFiles.components(xml)
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Text("Manifest", style = MaterialTheme.typography.titleMedium)
-        parts.forEach { (tag, items) ->
-            if (items.isEmpty()) return@forEach
-            Text(tag, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp))
-            items.take(20).forEach { item ->
-                TextButton(onClick = { xml = ManifestFiles.removeComponent(xml, tag, item); file.writeText(xml) }) {
-                    Text("Remove $item")
-                }
-            }
-        }
-        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Activity name to add") }, singleLine = true)
-        TextButton(onClick = {
+    com.apkeditor.ui.studio.ManifestBody(
+        groups = parts.map { (tag, items) -> tag to items.take(20) },
+        permissionCount = ManifestFiles.permissions(xml).size,
+        draft = name,
+        onDraft = { name = it },
+        onRemove = { tag, item ->
+            xml = ManifestFiles.removeComponent(xml, tag, item)
+            file.writeText(xml)
+        },
+        onAdd = {
             xml = ManifestFiles.upsertComponent(xml, "activity", name)
             file.writeText(xml)
             name = ""
-        }) { Text("Add activity") }
-        Text("Permissions: ${ManifestFiles.permissions(xml).size}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-    }
+        },
+        embedded = true,
+    )
 }

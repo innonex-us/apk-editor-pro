@@ -40,63 +40,56 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
     var line by remember { mutableStateOf("") }
     var regex by remember { mutableStateOf(false) }
     var javaView by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        Text(file.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
-        Row(Modifier.padding(horizontal = 12.dp)) {
-            TextButton(onClick = { editor?.undo() }) { Text("Undo") }
-            TextButton(onClick = { editor?.redo() }) { Text("Redo") }
-            TextButton(onClick = {
-                val text = editor?.text?.toString().orEmpty()
-                file.parentFile?.mkdirs()
-                file.writeText(text)
-                Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
-            }) { Text("Save") }
-            if (file.extension == "smali") {
-                TextButton(onClick = { javaView = !javaView }) { Text(if (javaView) "Smali" else "Simplified Java") }
+    com.apkeditor.ui.studio.EditorBody(
+        tabs = listOf(file.name.ifBlank { "Untitled" }),
+        selectedTab = 0,
+        path = relativePath.ifBlank { file.name },
+        find = query,
+        onFind = { query = it },
+        replace = replacement,
+        onReplace = { replacement = it },
+        onUndo = { editor?.undo() },
+        onRedo = { editor?.redo() },
+        onSave = {
+            val text = editor?.text?.toString() ?: if (javaView) initial else ""
+            file.parentFile?.mkdirs()
+            file.writeText(text)
+            Toast.makeText(context, "Saved", Toast.LENGTH_SHORT).show()
+        },
+        onNext = {
+            val type = if (regex) EditorSearcher.SearchOptions.TYPE_REGULAR_EXPRESSION else EditorSearcher.SearchOptions.TYPE_NORMAL
+            editor?.searcher?.search(query, EditorSearcher.SearchOptions(type, true))
+            editor?.searcher?.gotoNext()
+        },
+        onReplaceAll = { editor?.searcher?.replaceAll(replacement) },
+        javaToggle = if (file.extension == "smali") { if (javaView) "Smali" else "Java" } else null,
+        onJava = { javaView = !javaView },
+        code = if (javaView) PseudoJava.render(initial) else initial,
+        language = if (file.extension == "xml") "xml" else "smali",
+        codeSlot = if (javaView) null else {
+            {
+                AndroidView(
+                    factory = { ctx ->
+                        CodeEditor(ctx).apply {
+                            setEditorLanguage(JavaLanguage())
+                            setText(initial)
+                            setLineNumberEnabled(settings.lineNumbers)
+                            setWordwrap(settings.wordWrap)
+                            setTextSize(settings.fontSize)
+                            colorScheme = editorScheme(settings.theme)
+                            editor = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { view ->
+                        view.setLineNumberEnabled(settings.lineNumbers)
+                        view.setWordwrap(settings.wordWrap)
+                        view.setTextSize(settings.fontSize)
+                    },
+                )
             }
-        }
-        if (javaView && file.extension == "smali") {
-            MonoBlock(PseudoJava.render(file.readText()), Modifier.padding(16.dp).weight(1f))
-            return@Column
-        }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), label = { Text("Find") }, singleLine = true)
-        Row(Modifier.padding(horizontal = 12.dp)) {
-            TextButton(onClick = {
-                val type = if (regex) EditorSearcher.SearchOptions.TYPE_REGULAR_EXPRESSION else EditorSearcher.SearchOptions.TYPE_NORMAL
-                editor?.searcher?.search(query, EditorSearcher.SearchOptions(type, true))
-                editor?.searcher?.gotoNext()
-            }) { Text("Next") }
-            TextButton(onClick = { regex = !regex }) { Text(if (regex) "Regex on" else "Regex off") }
-        }
-        OutlinedTextField(replacement, { replacement = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), label = { Text("Replace") }, singleLine = true)
-        TextButton(onClick = { editor?.searcher?.replaceAll(replacement) }, modifier = Modifier.padding(horizontal = 12.dp)) { Text("Replace all") }
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            OutlinedTextField(line, { line = it }, Modifier.weight(1f), label = { Text("Line") }, singleLine = true)
-            TextButton(onClick = {
-                val n = (line.toIntOrNull() ?: 1) - 1
-                editor?.cursor?.set(n.coerceAtLeast(0), 0)
-            }) { Text("Go") }
-        }
-        AndroidView(
-            factory = { ctx ->
-                CodeEditor(ctx).apply {
-                    setEditorLanguage(JavaLanguage())
-                    setText(initial)
-                    setLineNumberEnabled(settings.lineNumbers)
-                    setWordwrap(settings.wordWrap)
-                    setTextSize(settings.fontSize)
-                    colorScheme = editorScheme(settings.theme)
-                    editor = this
-                }
-            },
-            modifier = Modifier.fillMaxSize().padding(top = 8.dp),
-            update = { view ->
-                view.setLineNumberEnabled(settings.lineNumbers)
-                view.setWordwrap(settings.wordWrap)
-                view.setTextSize(settings.fontSize)
-            },
-        )
-    }
+        },
+    )
 }
 
 private fun editorScheme(mode: ThemeMode): EditorColorScheme {

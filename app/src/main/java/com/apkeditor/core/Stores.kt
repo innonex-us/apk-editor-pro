@@ -20,7 +20,7 @@ private val Context.store by preferencesDataStore("apkeditor-settings")
 
 data class SettingsSnapshot(
     val theme: ThemeMode = ThemeMode.System,
-    val dynamicColor: Boolean = true,
+    val dynamicColor: Boolean = false,
     val fontSize: Float = 14f,
     val wordWrap: Boolean = false,
     val lineNumbers: Boolean = true,
@@ -55,7 +55,7 @@ class SettingsStore(private val context: Context) {
 
     private fun read(prefs: androidx.datastore.preferences.core.Preferences) = SettingsSnapshot(
         theme = runCatching { ThemeMode.valueOf(prefs[Keys.theme] ?: ThemeMode.System.name) }.getOrDefault(ThemeMode.System),
-        dynamicColor = prefs[Keys.dynamic] ?: true,
+        dynamicColor = prefs[Keys.dynamic] ?: false,
         fontSize = prefs[Keys.font] ?: 14f,
         wordWrap = prefs[Keys.wrap] ?: false,
         lineNumbers = prefs[Keys.lines] ?: true,
