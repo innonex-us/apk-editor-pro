@@ -1,191 +1,254 @@
 package com.apkeditor.ui.screens
 
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.apkeditor.BuildConfig
 import com.apkeditor.assistant.NvidiaKeyStore
 import com.apkeditor.core.FirebaseSupport
 import com.apkeditor.core.SettingsSnapshot
 import com.apkeditor.core.graph
-import com.apkeditor.ui.SectionLabel
-import com.apkeditor.ui.theme.ThemeMode
+import com.apkeditor.ui.Field
+import com.apkeditor.ui.OverlayCard
+import com.apkeditor.ui.studio.SettingsBody
+import com.apkeditor.ui.theme.Space
 import com.apkeditor.work.UpdateCenter
 import com.apkeditor.work.UpdateStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
 
 @Composable
 fun SettingsScreen(settings: SettingsSnapshot) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var owner by remember(settings.updateOwner) { mutableStateOf(settings.updateOwner) }
-    var repo by remember(settings.updateRepo) { mutableStateOf(settings.updateRepo) }
+    val nvidia = remember { NvidiaKeyStore(context) }
+    var apiKey by remember { mutableStateOf("") }
+    var keySet by remember { mutableStateOf(nvidia.hasKey()) }
+    var model by remember { mutableStateOf(nvidia.model()) }
+    var temperature by remember { mutableStateOf(nvidia.temperature()) }
+    var maxTokens by remember { mutableStateOf(nvidia.maxTokens()) }
+    var keyStatus by remember { mutableStateOf(runCatching { context.graph().keys.describe() }.getOrDefault("No key")) }
+    var access by remember { mutableStateOf(accessLine(context)) }
+    var generate by remember { mutableStateOf(false) }
+    var importOpen by remember { mutableStateOf(false) }
     var alias by remember { mutableStateOf("apkeditor") }
     var password by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("") }
-    var crashLog by remember { mutableStateOf(FirebaseSupport.readLog(context)) }
+    val ui = context.graph().ui
     val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || password.isBlank()) return@rememberLauncherForActivityResult
-        val dest = java.io.File(context.cacheDir, "import.p12")
-        context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
-        runCatching { context.graph().keys.importCopy(dest, password, alias) }
-            .onSuccess { status = "Key imported." }
-            .onFailure { status = it.message ?: "Import failed" }
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
-        Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SectionLabel("Appearance")
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow {
-            ThemeMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.theme == mode,
-                    onClick = { scope.launch { context.graph().settings.update { it.copy(theme = mode) } } },
-                    label = { Text(mode.name) },
-                    modifier = Modifier.padding(end = 8.dp),
-                )
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val dest = java.io.File(context.cacheDir, "import.p12")
+            context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+            val result = runCatching { context.graph().keys.importCopy(dest, password, alias.ifBlank { "apkeditor" }) }
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) {
+                    keyStatus = context.graph().keys.describe()
+                    ui.show("Signing key imported")
+                } else {
+                    ui.show(result.exceptionOrNull()?.message ?: "Import failed")
+                }
+                importOpen = false
             }
         }
-        SettingSwitch("Dynamic color", settings.dynamicColor) { value ->
-            scope.launch { context.graph().settings.update { it.copy(dynamicColor = value) } }
-        }
-        SectionLabel("Editor")
-        SettingSwitch("Line numbers", settings.lineNumbers) { value ->
-            scope.launch { context.graph().settings.update { it.copy(lineNumbers = value) } }
-        }
-        SettingSwitch("Word wrap", settings.wordWrap) { value ->
-            scope.launch { context.graph().settings.update { it.copy(wordWrap = value) } }
-        }
-        TextButton(onClick = { scope.launch { context.graph().settings.update { it.copy(fontSize = (it.fontSize + 1f).coerceAtMost(22f)) } } }) {
-            Text("Larger type (${settings.fontSize.toInt()})")
-        }
-        TextButton(onClick = { scope.launch { context.graph().settings.update { it.copy(fontSize = (it.fontSize - 1f).coerceAtLeast(11f)) } } }) {
-            Text("Smaller type")
-        }
-        SectionLabel("Signing key")
-        OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), label = { Text("Alias") }, singleLine = true)
-        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Password") }, singleLine = true)
-        Row {
-            TextButton(onClick = {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { context.graph().keys.generate(alias.ifBlank { "apkeditor" }, password.ifBlank { "apkeditor" }, "CN=APK Editor") }
-                    withContext(Dispatchers.Main) { status = "New key stored in app-private storage." }
-                }
-            }) { Text("Generate") }
-            TextButton(onClick = { importKey.launch(arrayOf("*/*")) }) { Text("Import") }
-        }
-        SectionLabel("Updates")
-        Text("Release source ${BuildConfig.UPDATE_OWNER}/${BuildConfig.UPDATE_REPO}", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(owner, { owner = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("GitHub owner") }, singleLine = true)
-        OutlinedTextField(repo, { repo = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Repository") }, singleLine = true)
-        TextButton(onClick = { scope.launch { context.graph().settings.update { it.copy(updateOwner = owner.trim(), updateRepo = repo.trim()) } } }) { Text("Save source") }
-        SettingSwitch("Daily check", settings.periodicUpdates) { value ->
-            scope.launch { context.graph().settings.update { it.copy(periodicUpdates = value) } }
-        }
-        TextButton(onClick = {
+    }
+    BoxOrSettings(
+        settings, keyStatus, access, keySet, apiKey, { apiKey = it }, model, temperature, maxTokens,
+        onTheme = { mode ->
             scope.launch {
-                status = when (val result = UpdateCenter.check(context)) {
+                context.graph().settings.update { it.copy(theme = mode) }
+                ui.show("Theme set to ${mode.name}")
+            }
+        },
+        onDynamic = { value -> scope.launch { context.graph().settings.update { it.copy(dynamicColor = value) }; ui.show(if (value) "Dynamic color on" else "Dynamic color off") } },
+        onLines = { value -> scope.launch { context.graph().settings.update { it.copy(lineNumbers = value) }; ui.show(if (value) "Line numbers on" else "Line numbers off") } },
+        onWrap = { value -> scope.launch { context.graph().settings.update { it.copy(wordWrap = value) }; ui.show(if (value) "Word wrap on" else "Word wrap off") } },
+        onFont = { value -> scope.launch { context.graph().settings.update { it.copy(fontSize = value) } } },
+        onGenerate = { generate = true },
+        onImport = { importOpen = true },
+        onPeriodic = { value -> scope.launch { context.graph().settings.update { it.copy(periodicUpdates = value) }; ui.show(if (value) "Daily update check on" else "Daily update check off") } },
+        onCheck = {
+            scope.launch {
+                val message = when (val result = UpdateCenter.check(context)) {
                     UpdateStatus.Current -> "This install is current."
-                    is UpdateStatus.Available -> "Available: ${result.offer.tag}"
+                    is UpdateStatus.Available -> "Update available: ${result.offer.tag}"
                     is UpdateStatus.Failed -> result.message
                 }
+                ui.show(message)
             }
-        }) { Text("Check for updates") }
-        SectionLabel("Access")
-        TextButton(onClick = { context.graph().elevation.requestShizuku(4101) }) { Text("Request Shizuku") }
-        TextButton(onClick = { scope.launch { val ok = context.graph().elevation.requestRoot(); status = if (ok) "Root shell is available." else "Root was not granted." } }) { Text("Request root") }
-        if (Build.VERSION.SDK_INT >= 30) {
-            TextButton(onClick = {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
-            }) {
-                val granted = runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
-                Text(if (granted) "All files access is on" else "Optional all-files access")
+        },
+        onShizuku = {
+            context.graph().elevation.requestShizuku(4101)
+            access = accessLine(context)
+            ui.show(if (context.graph().elevation.shizukuGranted()) "Shizuku granted" else "Shizuku permission requested")
+        },
+        onRoot = {
+            scope.launch {
+                val ok = context.graph().elevation.requestRoot()
+                access = accessLine(context)
+                ui.show(if (ok) "Root granted" else "Root was not granted")
             }
-        }
-        TextButton(onClick = {
-            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-        }) { Text("Allow installs from this app") }
-        SectionLabel("NVIDIA assistant")
-        val nvidia = remember { NvidiaKeyStore(context) }
-        var apiKey by remember { mutableStateOf("") }
-        var baseUrl by remember { mutableStateOf(nvidia.baseUrl()) }
-        Text(
-            if (nvidia.hasKey()) "A key is saved${if (nvidia.encrypted()) "" else " without hardware encryption"}." else "No API key saved.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(apiKey, { apiKey = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("NVIDIA API key") }, singleLine = true)
-        OutlinedTextField(baseUrl, { baseUrl = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("API base URL") }, singleLine = true)
-        TextButton(onClick = {
-            if (apiKey.isNotBlank()) nvidia.setApiKey(apiKey)
-            nvidia.setBaseUrl(baseUrl)
+        },
+        onSaveKey = {
+            if (apiKey.isBlank()) {
+                ui.show("Enter a key before saving")
+                return@BoxOrSettings
+            }
+            nvidia.setApiKey(apiKey)
             apiKey = ""
-            status = "NVIDIA settings saved on this device."
-        }) { Text("Save NVIDIA settings") }
-        TextButton(onClick = { nvidia.setApiKey(""); status = "NVIDIA API key removed." }) { Text("Remove key") }
-        SectionLabel("Diagnostics")
-        val firebase = FirebaseSupport.configured(context)
-        Text(
-            if (firebase) "Firebase is configured." else "Firebase is not configured. Add app/google-services.json and rebuild. Crash reports stay on this device until then.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SettingSwitch("Send crash reports", settings.crashReports) { value ->
-            scope.launch { context.graph().settings.update { it.copy(crashReports = value) } }
+            keySet = nvidia.hasKey()
+            ui.show("Key saved")
+        },
+        onClearKey = {
+            nvidia.setApiKey("")
+            apiKey = ""
+            keySet = false
+            ui.show("Key cleared")
+        },
+        onModel = { id ->
+            model = id
+            nvidia.setModel(id)
+            ui.show("Model set to ${id.substringAfterLast('/')}")
+        },
+        onTemperature = { value ->
+            temperature = value
+            nvidia.setTemperature(value)
+        },
+        onMaxTokens = { value ->
+            maxTokens = value
+            nvidia.setMaxTokens(value)
+        },
+        onCrash = { value -> scope.launch { context.graph().settings.update { it.copy(crashReports = value) }; ui.show(if (value) "Crash reports on" else "Crash reports off") } },
+        onAnalytics = { value -> scope.launch { context.graph().settings.update { it.copy(analytics = value) }; ui.show(if (value) "Analytics on" else "Analytics off") } },
+    )
+    if (generate) {
+        OverlayCard(
+            title = "Generate key",
+            body = "The key stays in app-private storage.",
+            confirm = "Generate",
+            onConfirm = {
+                scope.launch(Dispatchers.IO) {
+                    val result = runCatching {
+                        context.graph().keys.generate(alias.ifBlank { "apkeditor" }, password.ifBlank { "apkeditor" }, "CN=APK Editor")
+                    }
+                    withContext(Dispatchers.Main) {
+                        generate = false
+                        if (result.isSuccess) {
+                            keyStatus = context.graph().keys.describe()
+                            ui.show("Signing key generated")
+                        } else ui.show(result.exceptionOrNull()?.message ?: "Could not generate a key")
+                    }
+                }
+            },
+            onDismiss = { generate = false },
+        ) {
+            Column(Modifier.padding(top = Space.x3)) {
+                Field(alias, { alias = it }, "Alias")
+                Field(password, { password = it }, "Password", Modifier.padding(top = Space.x3), masked = true)
+            }
         }
-        SettingSwitch("Usage analytics", settings.analytics) { value ->
-            scope.launch { context.graph().settings.update { it.copy(analytics = value) } }
+    }
+    if (importOpen) {
+        OverlayCard(
+            title = "Import key",
+            body = "Choose a PKCS12 file after you set the alias and password.",
+            confirm = "Choose file",
+            onConfirm = { importKey.launch(arrayOf("*/*")) },
+            onDismiss = { importOpen = false },
+        ) {
+            Column(Modifier.padding(top = Space.x3)) {
+                Field(alias, { alias = it }, "Alias")
+                Field(password, { password = it }, "Password", Modifier.padding(top = Space.x3), masked = true)
+            }
         }
-        Text("Analytics is off until you turn it on. It records feature names only.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = {
-            FirebaseSupport.recordNonFatal(context, IllegalStateException("APK Editor test report"))
-            crashLog = FirebaseSupport.readLog(context)
-            status = if (firebase && settings.crashReports) "Test report saved and sent." else "Test report saved on this device."
-        }) { Text("Record a test report") }
-        TextButton(onClick = { FirebaseSupport.clearLog(context); crashLog = "" }) { Text("Clear crash log") }
-        if (crashLog.isNotBlank()) {
-            com.apkeditor.ui.MonoBlock(crashLog, Modifier.padding(top = 8.dp))
-        }
-        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
     }
 }
 
 @Composable
-private fun SettingSwitch(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(value, onChange)
-    }
+private fun BoxOrSettings(
+    settings: SettingsSnapshot,
+    keyStatus: String,
+    access: String,
+    keySet: Boolean,
+    apiKey: String,
+    onApiKey: (String) -> Unit,
+    model: String,
+    temperature: Float,
+    maxTokens: Int,
+    onTheme: (com.apkeditor.ui.theme.ThemeMode) -> Unit,
+    onDynamic: (Boolean) -> Unit,
+    onLines: (Boolean) -> Unit,
+    onWrap: (Boolean) -> Unit,
+    onFont: (Float) -> Unit,
+    onGenerate: () -> Unit,
+    onImport: () -> Unit,
+    onPeriodic: (Boolean) -> Unit,
+    onCheck: () -> Unit,
+    onShizuku: () -> Unit,
+    onRoot: () -> Unit,
+    onSaveKey: () -> Unit,
+    onClearKey: () -> Unit,
+    onModel: (String) -> Unit,
+    onTemperature: (Float) -> Unit,
+    onMaxTokens: (Int) -> Unit,
+    onCrash: (Boolean) -> Unit,
+    onAnalytics: (Boolean) -> Unit,
+) {
+    SettingsBody(
+        version = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+        theme = settings.theme,
+        onTheme = onTheme,
+        dynamic = settings.dynamicColor,
+        onDynamic = onDynamic,
+        lineNumbers = settings.lineNumbers,
+        onLines = onLines,
+        wrap = settings.wordWrap,
+        onWrap = onWrap,
+        fontSize = settings.fontSize,
+        onFont = onFont,
+        keyStatus = keyStatus,
+        onGenerate = onGenerate,
+        onImport = onImport,
+        releaseSource = "${BuildConfig.UPDATE_OWNER}/${BuildConfig.UPDATE_REPO}",
+        periodic = settings.periodicUpdates,
+        onPeriodic = onPeriodic,
+        onCheck = onCheck,
+        accessStatus = access,
+        onShizuku = onShizuku,
+        onRoot = onRoot,
+        keySet = keySet,
+        apiKey = apiKey,
+        onApiKey = onApiKey,
+        onSaveKey = onSaveKey,
+        onClearKey = onClearKey,
+        models = NvidiaKeyStore.MODELS,
+        model = model,
+        onModel = onModel,
+        temperature = temperature,
+        onTemperature = onTemperature,
+        maxTokens = maxTokens,
+        onMaxTokens = onMaxTokens,
+        crash = settings.crashReports,
+        onCrash = onCrash,
+        analytics = settings.analytics,
+        onAnalytics = onAnalytics,
+        firebaseNote = if (FirebaseSupport.configured(LocalContext.current)) "Firebase is configured." else "Firebase is not configured. Crash reports stay on this device.",
+    )
+}
+
+private fun accessLine(context: android.content.Context): String {
+    val elevation = context.graph().elevation
+    val shizuku = if (elevation.shizukuGranted()) "Shizuku granted" else "Shizuku not granted"
+    val root = if (elevation.rootCached()) "Root granted" else "Root not granted"
+    return "$shizuku. $root."
 }

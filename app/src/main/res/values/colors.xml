@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="icon_background">#1B3A4B</color>
-    <color name="icon_foreground">#F7F4EE</color>
+    <color name="icon_background">#15171C</color>
+    <color name="icon_foreground">#F4F4F1</color>
 </resources>

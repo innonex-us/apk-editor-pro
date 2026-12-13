@@ -44,28 +44,33 @@ object ZipAligner {
                         else -> 2
                     }
                 }
+            val scratch = File(output.parentFile ?: output.absoluteFile.parentFile, ".align-tmp").apply { mkdirs() }
+            try {
             RandomAccessFile(output, "rw").use { raf ->
                 val central = ArrayList<ByteArray>()
                 for (entry in entries) {
                     val nameBytes = entry.name.toByteArray(Charsets.UTF_8)
-                    val raw = zip.getInputStream(entry).use { it.readBytes() }
                     val forceStored = entry.name == "resources.arsc" ||
                         (entry.name.endsWith(".so") && entry.method == ZipEntry.STORED) ||
                         entry.method == ZipEntry.STORED && !recompress
                     val stored = forceStored || entry.method == ZipEntry.STORED
-                    val payload = if (stored) raw else deflate(raw)
-                    val crc = CRC32().apply { update(raw) }.value.toInt()
-                    val alignTo = when {
-                        !stored -> 1
-                        entry.name.endsWith(".so") -> 4096
-                        else -> 4
+                    val staged = zip.getInputStream(entry).use { stage(it, stored, scratch) }
+                    try {
+                        val alignTo = when {
+                            !stored -> 1
+                            entry.name.endsWith(".so") -> 4096
+                            else -> 4
+                        }
+                        val offset = raf.filePointer
+                        if (offset > Int.MAX_VALUE) error("Aligned archive exceeds the zip32 offset limit")
+                        val base = 30 + nameBytes.size
+                        val extra = if (alignTo > 1) alignmentExtra(offset.toInt() + base, alignTo) else ByteArray(0)
+                        writeLocal(raf, nameBytes, extra, stored, staged.crc, staged.compSize, staged.rawSize)
+                        staged.file.inputStream().buffered().use { it.copyTo(raf) }
+                        central += centralRecord(nameBytes, extra, stored, staged.crc, staged.compSize, staged.rawSize, offset.toInt())
+                    } finally {
+                        staged.file.delete()
                     }
-                    val offset = raf.filePointer.toInt()
-                    val base = 30 + nameBytes.size
-                    val extra = if (alignTo > 1) alignmentExtra(offset + base, alignTo) else ByteArray(0)
-                    writeLocal(raf, nameBytes, extra, stored, crc, payload.size, raw.size)
-                    raf.write(payload)
-                    central += centralRecord(nameBytes, extra, stored, crc, payload.size, raw.size, offset)
                 }
                 val cdOffset = raf.filePointer
                 var cdSize = 0
@@ -75,6 +80,57 @@ object ZipAligner {
                 }
                 writeEocd(raf, central.size, cdSize, cdOffset.toInt())
             }
+            } finally {
+                scratch.deleteRecursively()
+            }
+        }
+    }
+
+    private class Staged(val crc: Int, val compSize: Int, val rawSize: Int, val file: File)
+
+    private fun stage(input: java.io.InputStream, stored: Boolean, scratch: File): Staged {
+        val crc = CRC32()
+        val file = File.createTempFile("za-", ".bin", scratch)
+        var rawSize = 0L
+        val source = object : java.io.FilterInputStream(input) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = super.read(b, off, len)
+                if (n > 0) {
+                    crc.update(b, off, n)
+                    rawSize += n
+                }
+                return n
+            }
+        }
+        if (stored) {
+            file.outputStream().buffered().use { out -> source.copyTo(out) }
+            return staged(crc, file.length(), rawSize, file)
+        }
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        try {
+            java.util.zip.DeflaterOutputStream(file.outputStream().buffered(), deflater).use { out ->
+                source.copyTo(out)
+            }
+        } finally {
+            deflater.end()
+        }
+        return staged(crc, file.length(), rawSize, file)
+    }
+
+    private fun staged(crc: CRC32, compSize: Long, rawSize: Long, file: File): Staged {
+        if (compSize > Int.MAX_VALUE || rawSize > Int.MAX_VALUE) {
+            file.delete()
+            error("Entry is larger than the zip32 size limit")
+        }
+        return Staged(crc.value.toInt(), compSize.toInt(), rawSize.toInt(), file)
+    }
+
+    private fun java.io.InputStream.copyTo(raf: RandomAccessFile) {
+        val buf = ByteArray(16384)
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            raf.write(buf, 0, n)
         }
     }
 
@@ -82,20 +138,6 @@ object ZipAligner {
         if (!name.startsWith("lib/")) return null
         val parts = name.split('/')
         return if (parts.size >= 3) parts[1] else null
-    }
-
-    private fun deflate(raw: ByteArray): ByteArray {
-        val deflater = Deflater(Deflater.BEST_COMPRESSION, true)
-        deflater.setInput(raw)
-        deflater.finish()
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        while (!deflater.finished()) {
-            val n = deflater.deflate(buf)
-            if (n > 0) out.write(buf, 0, n)
-        }
-        deflater.end()
-        return out.toByteArray()
     }
 
     private fun writeLocal(

@@ -18,7 +18,6 @@ import com.apkeditor.core.Notifier
 import com.apkeditor.core.graph
 import com.apkeditor.engine.Versions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -42,8 +41,7 @@ sealed class UpdateStatus {
 
 object UpdateCenter {
     suspend fun check(context: Context): UpdateStatus = withContext(Dispatchers.IO) {
-        val settings = context.graph().settings.flow.first()
-        val url = "https://api.github.com/repos/${settings.updateOwner}/${settings.updateRepo}/releases/latest"
+        val url = "https://api.github.com/repos/${BuildConfig.UPDATE_OWNER}/${BuildConfig.UPDATE_REPO}/releases/latest"
         try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -82,7 +80,7 @@ object UpdateCenter {
                     )
                 }
                 403, 429 -> UpdateStatus.Failed("GitHub rate limit reached. Try again later.")
-                404 -> UpdateStatus.Failed("No release was published for ${settings.updateOwner}/${settings.updateRepo}.")
+                404 -> UpdateStatus.Failed("No release was published for ${BuildConfig.UPDATE_OWNER}/${BuildConfig.UPDATE_REPO}.")
                 else -> UpdateStatus.Failed("GitHub returned $code.")
             }
         } catch (t: Throwable) {

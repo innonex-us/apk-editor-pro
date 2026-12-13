@@ -68,32 +68,52 @@ fun AppsScreen(wide: Boolean, onQuick: (String) -> Unit) {
     var system by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<DeviceApp>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf("PackageInstaller is used for installs. Device actions need Shizuku or root.") }
     val scope = rememberCoroutineScope()
     LaunchedEffect(query, system) {
         apps = withContext(Dispatchers.IO) { context.installedApps(system, query) }
+        if (selected == null) selected = apps.firstOrNull()?.packageName
     }
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text("Applications", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true, placeholder = { Text("Name or package") })
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = !system, onClick = { system = false }, label = { Text("User") })
-            FilterChip(selected = system, onClick = { system = true }, label = { Text("Include system") }, modifier = Modifier.padding(start = 8.dp))
+    fun open(pkg: String) {
+        val app = apps.firstOrNull { it.packageName == pkg } ?: return
+        scope.launch {
+            busy = true
+            val file = withContext(Dispatchers.IO) { runCatching { context.materializePackage(app) }.getOrNull() }
+            busy = false
+            if (file != null) onQuick(file.absolutePath)
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-        Text("${apps.size} packages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-        LazyColumn(Modifier.weight(1f)) {
-            items(apps, key = { it.packageName }) { app ->
-                AppRow(app) {
-                    scope.launch {
-                        busy = true
-                        val file = withContext(Dispatchers.IO) { runCatching { context.materializePackage(app) }.getOrNull() }
-                        busy = false
-                        if (file != null) onQuick(file.absolutePath)
-                    }
+    }
+    val rows = apps.map { com.apkeditor.ui.studio.AppRowUi(it.label, it.packageName, it.versionName.ifBlank { "unknown" }, formatSize(it.size), it.system) }
+    com.apkeditor.ui.studio.AppsBody(
+        query = query,
+        onQuery = { query = it },
+        system = system,
+        onSystem = { system = it },
+        busy = busy,
+        apps = rows,
+        selected = selected,
+        onSelect = { pkg -> if (wide) selected = pkg else open(pkg) },
+    ) {
+        com.apkeditor.ui.studio.AppDetail(
+            app = rows.firstOrNull { it.packageName == selected },
+            note = note,
+            onOpen = { selected?.let(::open) },
+            onAction = { label ->
+                val pkg = selected ?: return@AppDetail
+                val cmd = when (label) {
+                    "Force stop" -> "am force-stop $pkg"
+                    "Disable" -> "pm disable-user --user 0 $pkg"
+                    "Enable" -> "pm enable $pkg"
+                    "Clear data" -> "pm clear $pkg"
+                    else -> "cmd appops get $pkg"
                 }
-                Hairline()
-            }
-        }
+                scope.launch {
+                    val result = context.graph().elevation.exec(cmd)
+                    note = (result.out + "\n" + result.err).trim().ifBlank { "Exit ${result.code}" }
+                }
+            },
+        )
     }
 }
 
@@ -152,65 +172,71 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
             extract = it.extractNativeLibs ?: true
         }.onFailure { error = it.message }
     }
-    Column(Modifier.fillMaxSize().padding(20.dp).verticalScrollSafe()) {
-        Text(file.name, style = MaterialTheme.typography.headlineSmall)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-        report?.let {
-            Text("${it.packageName}  ·  ${formatSize(it.sizeBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        SectionLabel("Identity")
-        OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), label = { Text("Application label") }, singleLine = true)
-        OutlinedTextField(pkg, { pkg = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Package name") }, singleLine = true)
-        OutlinedTextField(versionName, { versionName = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Version name") }, singleLine = true)
-        OutlinedTextField(versionCode, { versionCode = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Version code") }, singleLine = true)
-        Row {
-            OutlinedTextField(minSdk, { minSdk = it }, Modifier.weight(1f).padding(top = 8.dp, end = 8.dp), label = { Text("Min SDK") }, singleLine = true)
-            OutlinedTextField(targetSdk, { targetSdk = it }, Modifier.weight(1f).padding(top = 8.dp), label = { Text("Target SDK") }, singleLine = true)
-        }
-        SectionLabel("Flags")
-        Flag("Debuggable", debuggable) { debuggable = it }
-        Flag("Allow backup", backup) { backup = it }
-        Flag("Extract native libs", extract) { extract = it }
-        SectionLabel("Permissions and components")
-        OutlinedTextField(addPerm, { addPerm = it }, Modifier.fillMaxWidth(), label = { Text("Add permission") }, singleLine = true)
-        OutlinedTextField(removePerm, { removePerm = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Remove permission") }, singleLine = true)
-        OutlinedTextField(activityFilter, { activityFilter = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Remove activities whose name contains") }, singleLine = true)
-        report?.permissions?.take(12)?.let { perms ->
-            Text(perms.joinToString { it.name.substringAfterLast('.') }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-        }
-        Row(Modifier.padding(top = 16.dp)) {
-            TextButton(onClick = {
-                val spec = JSONObject()
-                    .put("label", label)
-                    .put("packageName", pkg)
-                    .put("versionName", versionName)
-                    .put("debuggable", debuggable)
-                    .put("allowBackup", backup)
-                    .put("extractNativeLibs", extract)
-                versionCode.toIntOrNull()?.let { spec.put("versionCode", it) }
-                minSdk.toIntOrNull()?.let { spec.put("minSdk", it) }
-                targetSdk.toIntOrNull()?.let { spec.put("targetSdk", it) }
-                spec.put("addPermissions", if (addPerm.isBlank()) JSONArray() else JSONArray().put(addPerm))
-                spec.put("removePermissions", if (removePerm.isBlank()) JSONArray() else JSONArray().put(removePerm))
-                spec.put("removeActivityNameContains", if (activityFilter.isBlank()) JSONArray() else JSONArray().put(activityFilter))
-                val specFile = File(context.cacheDir, "quick-spec.json").apply { writeText(spec.toString()) }
-                val projectId = context.graph().projects.create(file.nameWithoutExtension, pkg).id
-                val request = pipelineRequest(workDataOf("op" to "quick", "apk" to file.absolutePath, "spec" to specFile.absolutePath, "projectId" to projectId))
-                WorkManager.getInstance(context).enqueue(request)
-                onJob(request.id)
-            }) { Text("Apply and sign") }
-            TextButton(onClick = {
-                val record = context.graph().projects.create(file.nameWithoutExtension, pkg)
-                val request = pipelineRequest(workDataOf("op" to "decode", "apk" to file.absolutePath, "projectId" to record.id))
-                WorkManager.getInstance(context).enqueue(request)
-                onJob(request.id)
-            }) { Text("Decompile project") }
-            val splits = file.parentFile?.listFiles { child ->
-                child.isFile && child.extension == "apk" && child.name != file.name &&
-                    (child.name == "base.apk" || child.name.startsWith("split-"))
-            }.orEmpty()
+    val splits = file.parentFile?.listFiles { child ->
+        child.isFile && child.extension == "apk" && child.name != file.name &&
+            (child.name == "base.apk" || child.name.startsWith("split-"))
+    }.orEmpty()
+    com.apkeditor.ui.studio.QuickBody(
+        ui = com.apkeditor.ui.studio.QuickUi(
+            fileName = file.name,
+            summary = report?.let { "${it.packageName ?: "Unknown package"}  ·  ${formatSize(it.sizeBytes)}" } ?: "Reading package",
+            error = error,
+            label = label,
+            packageName = pkg,
+            versionName = versionName,
+            versionCode = versionCode,
+            minSdk = minSdk,
+            targetSdk = targetSdk,
+            debuggable = debuggable,
+            backup = backup,
+            extract = extract,
+            addPermission = addPerm,
+            removePermission = removePerm,
+            activityFilter = activityFilter,
+            permissions = report?.permissions?.take(12)?.joinToString("   ") { it.name.substringAfterLast('.') }.orEmpty(),
+            deviceNote = "Installs use the system package installer. Force-stop and app ops live on the Applications screen and need Shizuku or root.",
+        ),
+        onLabel = { label = it },
+        onPackage = { pkg = it },
+        onVersionName = { versionName = it },
+        onVersionCode = { versionCode = it },
+        onMin = { minSdk = it },
+        onTarget = { targetSdk = it },
+        onDebuggable = { debuggable = it },
+        onBackup = { backup = it },
+        onExtract = { extract = it },
+        onAdd = { addPerm = it },
+        onRemove = { removePerm = it },
+        onFilter = { activityFilter = it },
+        onApply = {
+            val spec = JSONObject()
+                .put("label", label)
+                .put("packageName", pkg)
+                .put("versionName", versionName)
+                .put("debuggable", debuggable)
+                .put("allowBackup", backup)
+                .put("extractNativeLibs", extract)
+            versionCode.toIntOrNull()?.let { spec.put("versionCode", it) }
+            minSdk.toIntOrNull()?.let { spec.put("minSdk", it) }
+            targetSdk.toIntOrNull()?.let { spec.put("targetSdk", it) }
+            spec.put("addPermissions", if (addPerm.isBlank()) JSONArray() else JSONArray().put(addPerm))
+            spec.put("removePermissions", if (removePerm.isBlank()) JSONArray() else JSONArray().put(removePerm))
+            spec.put("removeActivityNameContains", if (activityFilter.isBlank()) JSONArray() else JSONArray().put(activityFilter))
+            val specFile = File(context.cacheDir, "quick-spec.json").apply { writeText(spec.toString()) }
+            val projectId = context.graph().projects.create(file.nameWithoutExtension, pkg).id
+            val request = pipelineRequest(workDataOf("op" to "quick", "apk" to file.absolutePath, "spec" to specFile.absolutePath, "projectId" to projectId))
+            WorkManager.getInstance(context).enqueue(request)
+            onJob(request.id)
+        },
+        onDecompile = {
+            val record = context.graph().projects.create(file.nameWithoutExtension, pkg)
+            val request = pipelineRequest(workDataOf("op" to "decode", "apk" to file.absolutePath, "projectId" to record.id))
+            WorkManager.getInstance(context).enqueue(request)
+            onJob(request.id)
+        },
+        extra = {
             if (splits.isNotEmpty()) {
-                TextButton(onClick = {
+                com.apkeditor.ui.QuietButton("Sign and install splits", Modifier.padding(top = 12.dp)) {
                     scope.launch {
                         val signed = withContext(Dispatchers.IO) {
                             val key = context.graph().keys.active()
@@ -219,8 +245,7 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
                                 val aligned = File(context.cacheDir, "align-${part.name}")
                                 com.apkeditor.engine.ZipAligner.align(part, aligned)
                                 com.apkeditor.engine.ApkSigning.sign(
-                                    aligned,
-                                    out,
+                                    aligned, out,
                                     com.apkeditor.engine.SignRequest(key.file, key.password, key.alias, key.password),
                                     26,
                                 )
@@ -229,12 +254,10 @@ fun QuickScreen(path: String, wide: Boolean, onJob: (UUID) -> Unit) {
                         }
                         com.apkeditor.system.ApkInstaller.install(context, signed)
                     }
-                }) { Text("Sign and install splits") }
+                }
             }
-        }
-        SectionLabel("On this device")
-        DeviceActions(pkg)
-    }
+        },
+    )
 }
 
 @Composable

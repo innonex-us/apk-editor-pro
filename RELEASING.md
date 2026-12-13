@@ -34,7 +34,7 @@ git push origin v1.2.3
 
 `.github/workflows/release.yml` builds the release APK, signs it, and publishes a GitHub Release with the APK attached. The release notes are the matching `CHANGELOG.md` section, or the commits since the previous tag when that section is missing.
 
-The app checks `https://api.github.com/repos/innonex-us/apk-editor-pro/releases/latest`. Owner and repository can be changed in Settings, and the defaults are `UPDATE_OWNER` and `UPDATE_REPO` in `version.properties`.
+The app checks `https://api.github.com/repos/innonex-us/apk-editor-pro/releases/latest`. The owner and repository are fixed in `version.properties` as `UPDATE_OWNER` and `UPDATE_REPO`.
 
 ## Firebase
 
