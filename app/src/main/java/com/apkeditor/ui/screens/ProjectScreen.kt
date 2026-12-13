@@ -66,23 +66,18 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
     val dir = remember(id) { File(context.filesDir, "projects/$id") }
     var query by remember { mutableStateOf("") }
     var debounced by remember { mutableStateOf("") }
-    var files by remember { mutableStateOf<List<File>>(emptyList()) }
+    var nodes by remember { mutableStateOf<List<com.apkeditor.engine.ProjectFiles.Node>>(emptyList()) }
+    var collapsed by remember { mutableStateOf(setOf<String>()) }
+    var selected by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
     LaunchedEffect(query) {
         delay(200)
         debounced = query
     }
-    LaunchedEffect(id, debounced) {
-        files = withContext(Dispatchers.IO) {
-            if (!dir.isDirectory) return@withContext emptyList()
-            dir.walkTopDown().onEnter { folder ->
-                val rel = if (folder == dir) "" else folder.relativeTo(dir).path
-                "snapshots" !in rel && "build-dex" !in rel
-            }.filter { file ->
-                file.isFile && file.name !in setOf("apkeditor.json", "archive-info.json", "uncompressed-files.json", "path-map.json") &&
-                    (debounced.isBlank() || file.name.contains(debounced, true))
-            }.take(800).toList()
-        }
+    LaunchedEffect(id) {
+        val indexed = withContext(Dispatchers.IO) { com.apkeditor.engine.ProjectFiles.index(dir) }
+        nodes = indexed
+        collapsed = indexed.filter { it.directory && it.path.contains('/') }.map { it.path }.toSet()
     }
     var editor by remember { mutableStateOf<String?>(null) }
     if (editor != null) {
@@ -96,9 +91,18 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
         }
         return
     }
-    val tree = files.map { file ->
-        val rel = file.relativeTo(dir).path
-        com.apkeditor.ui.studio.TreeFile(file.name, rel, rel.count { it == '/' }, false)
+    val visible = remember(nodes, collapsed, debounced) {
+        com.apkeditor.engine.ProjectFiles.visible(nodes, collapsed, debounced)
+    }
+    val tree = visible.map { node ->
+        com.apkeditor.ui.studio.TreeFile(
+            name = node.name,
+            path = node.path,
+            depth = node.path.count { it == '/' },
+            directory = node.directory,
+            hint = if (node.directory) node.children.toString() else com.apkeditor.core.formatSize(node.size),
+            expanded = node.path !in collapsed,
+        )
     }
     val snaps = Snapshots.list(dir)
     com.apkeditor.ui.studio.ProjectBody(
@@ -108,8 +112,11 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
         note = note,
         onNote = { note = it },
         files = tree,
-        selected = null,
-        onOpen = { rel -> onEdit(id, rel) },
+        selected = selected,
+        onOpen = { rel ->
+            selected = rel
+            onEdit(id, rel)
+        },
         onRebuild = {
             val request = pipelineRequest(workDataOf("op" to "build", "projectId" to id, "name" to id))
             WorkManager.getInstance(context).enqueue(request)
@@ -128,6 +135,11 @@ fun ProjectScreen(id: String, wide: Boolean, onEdit: (String, String) -> Unit, o
         },
         onAssistant = onAssistant,
         snapshots = snaps.take(6).map { it.name },
+        onToggle = { path ->
+            collapsed = if (path in collapsed) collapsed - path else collapsed + path
+            selected = path
+        },
+        crumb = selected?.split('/')?.joinToString("  /  ") ?: "AndroidManifest  ·  res  ·  smali  ·  lib  ·  assets  ·  META-INF",
         onRestore = { name ->
             snaps.firstOrNull { it.name == name }?.let {
                 Snapshots.restore(dir, it)
@@ -145,8 +157,10 @@ fun JobScreen(entryId: String, onProject: (String) -> Unit) {
         if (id == null) return@produceState
         WorkManager.getInstance(context).getWorkInfoByIdFlow(id).collect { value = it }
     }
-    val log = remember(info?.progress, info?.state) {
-        File(context.filesDir, "logs/$entryId.log").takeIf { it.isFile }?.readText().orEmpty()
+    val tail = remember(entryId) { com.apkeditor.work.LogTail(File(context.filesDir, "logs/$entryId.log")) }
+    var log by remember(entryId) { mutableStateOf("") }
+    LaunchedEffect(info?.progress, info?.state, entryId) {
+        log = withContext(Dispatchers.IO) { tail.poll() }
     }
     val running = info == null || info?.state == androidx.work.WorkInfo.State.RUNNING || info?.state == androidx.work.WorkInfo.State.ENQUEUED
     LaunchedEffect(info?.state) {

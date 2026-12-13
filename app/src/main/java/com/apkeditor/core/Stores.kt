@@ -120,7 +120,8 @@ class ProjectIndex(private val context: Context) {
 
     @Synchronized
     fun remove(id: String) {
-        File(context.filesDir, "projects/$id").deleteRecursively()
+        val dir = File(context.filesDir, "projects/$id")
+        if (dir.exists()) com.apkeditor.recovery.Trash(context).archive(dir, "Project $id")
         val array = JSONArray()
         list().filterNot { it.id == id }.forEach {
             array.put(JSONObject().put("id", it.id).put("name", it.name).put("packageName", it.packageName).put("updatedAt", it.updatedAt))

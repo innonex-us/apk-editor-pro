@@ -401,11 +401,13 @@ fun ProjectBody(
     onAssistant: () -> Unit,
     snapshots: List<String>,
     onRestore: (String) -> Unit,
+    onToggle: (String) -> Unit = {},
+    crumb: String = "Decoded workspace",
 ) {
     val wide = rememberWidthClass() != WidthClass.Compact
     val gutter = pageGutter()
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(title, "Decoded workspace") {
+        ScreenHeader(title, crumb) {
             PrimaryButton("Rebuild", onClick = onRebuild)
         }
         Row(
@@ -422,7 +424,7 @@ fun ProjectBody(
             Row(Modifier.weight(1f)) {
                 Column(Modifier.weight(0.38f).padding(horizontal = gutter)) {
                     Field(query, onQuery, "Filter files")
-                    FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3))
+                    FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
                 Column(Modifier.weight(0.62f).padding(gutter).verticalScroll(rememberScrollState())) {
@@ -449,7 +451,7 @@ fun ProjectBody(
         } else {
             Column(Modifier.weight(1f).padding(horizontal = gutter)) {
                 Field(query, onQuery, "Filter files")
-                FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3))
+                FileTree(files, selected, onOpen, Modifier.weight(1f).padding(top = Space.x3), onToggle)
             }
         }
     }

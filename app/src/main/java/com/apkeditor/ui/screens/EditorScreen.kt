@@ -31,7 +31,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import com.apkeditor.ui.theme.CodeStyle
 import com.apkeditor.ui.theme.LocalEditorPalette
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
@@ -65,6 +67,7 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
     var wrap by remember(settings.wordWrap) { mutableStateOf(settings.wordWrap) }
     var findHit by remember(file) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val horizontal = rememberScrollState()
     LaunchedEffect(file) {
         val loaded = withContext(Dispatchers.IO) {
@@ -114,8 +117,10 @@ fun EditorScreen(projectId: String, relativePath: String, settings: SettingsSnap
                 context.graph().ui.show("This file is larger than 512 KB and opens read-only.")
                 return@EditorBody
             }
-            Thread { current.save() }.start()
-            context.graph().ui.show("File saved")
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { runCatching { current.save() } }
+                context.graph().ui.show(if (saved.isSuccess) "File saved" else saved.exceptionOrNull()?.message ?: "Save failed")
+            }
         },
         onNext = {
             val current = doc ?: return@EditorBody
