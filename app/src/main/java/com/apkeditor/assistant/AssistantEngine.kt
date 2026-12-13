@@ -43,6 +43,40 @@ class NvidiaClient {
         connection?.disconnect()
     }
 
+    data class ModelCatalog(val ids: List<String>, val warning: String?)
+
+    fun listModels(store: NvidiaKeyStore): ModelCatalog {
+        val key = store.apiKey()
+        if (key.isBlank()) return ModelCatalog(NvidiaWire.FALLBACK, null)
+        val url = store.baseUrl().trimEnd('/') + "/models"
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Authorization", "Bearer $key")
+            setRequestProperty("Accept", "application/json")
+            connectTimeout = 15_000
+            readTimeout = 20_000
+        }
+        try {
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return ModelCatalog(store.cachedModels(), NvidiaWire.explain(code, body))
+            }
+            val ids = NvidiaWire.parseCatalog(body)
+            if (ids.isEmpty()) return ModelCatalog(NvidiaWire.FALLBACK, "NVIDIA returned no models. Using the built-in list.")
+            store.setCachedModels(ids)
+            return ModelCatalog(ids, null)
+        } catch (e: NvidiaException) {
+            return ModelCatalog(store.cachedModels(), e.message)
+        } catch (e: UnknownHostException) {
+            return ModelCatalog(store.cachedModels(), "No network. Showing saved models.")
+        } catch (t: Throwable) {
+            return ModelCatalog(store.cachedModels().ifEmpty { NvidiaWire.FALLBACK }, t.message ?: "Could not load the model list.")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun complete(
         store: NvidiaKeyStore,
         messages: List<ChatLine>,
@@ -74,23 +108,19 @@ class NvidiaClient {
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
             if (code !in 200..299) {
-                val err = conn.errorStream?.bufferedReader()?.readText().orEmpty().take(500)
-                throw NvidiaException(code, explain(code, err))
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw NvidiaException(code, NvidiaWire.explain(code, err))
             }
             val calls = mutableMapOf<Int, ToolCallBuilder>()
             conn.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
                     if (stop.get()) break
+                    if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
-                    if (!line.startsWith("data:") || data.isBlank() || data == "[DONE]") {
-                        if (data == "[DONE]") break
-                        continue
-                    }
+                    val text = NvidiaWire.deltaText(data) ?: break
+                    if (text.isNotEmpty()) onText(text)
                     val json = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
-                    val delta = choice.optJSONObject("delta") ?: continue
-                    val text = delta.optString("content")
-                    if (text.isNotBlank() && text != "null") onText(text)
+                    val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
                     val toolDeltas = delta.optJSONArray("tool_calls") ?: continue
                     for (i in 0 until toolDeltas.length()) {
                         val part = toolDeltas.getJSONObject(i)
@@ -104,19 +134,16 @@ class NvidiaClient {
                 }
             }
             return calls.values.map { it.build() }
+        } catch (e: NvidiaException) {
+            throw e
         } catch (e: UnknownHostException) {
             throw NvidiaException(0, "No network. The assistant needs a connection to NVIDIA.")
+        } catch (t: Throwable) {
+            throw NvidiaException(0, t.message ?: "The assistant stopped.")
         } finally {
             conn.disconnect()
             connection = null
         }
-    }
-
-    private fun explain(code: Int, body: String): String = when (code) {
-        401, 403 -> "NVIDIA rejected the API key."
-        404 -> "That model was not found on the NVIDIA endpoint."
-        429 -> "NVIDIA rate limit. Wait a moment and retry."
-        else -> "NVIDIA returned $code. ${body.take(240)}"
     }
 }
 

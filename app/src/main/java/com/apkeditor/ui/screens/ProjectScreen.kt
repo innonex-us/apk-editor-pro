@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.apkeditor.core.graph
+import com.apkeditor.system.installApks
 import com.apkeditor.engine.Snapshots
 import com.apkeditor.ui.Hairline
 import com.apkeditor.ui.QuietRow
@@ -182,7 +183,7 @@ fun JobScreen(entryId: String, onProject: (String) -> Unit) {
         ),
         onInstall = {
             info?.outputData?.getString("apk")?.let { path ->
-                com.apkeditor.system.ApkInstaller.install(context, listOf(File(path)))
+                context.installApks(listOf(File(path)))
             }
         },
         onShare = {

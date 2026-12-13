@@ -24,7 +24,7 @@ import com.apkeditor.core.FirebaseSupport
 import com.apkeditor.core.RemotePolicy
 import com.apkeditor.core.formatSize
 import com.apkeditor.core.graph
-import com.apkeditor.system.ApkInstaller
+import com.apkeditor.system.installApks
 import com.apkeditor.ui.studio.HomeProject
 import com.apkeditor.ui.studio.HomeUi
 import com.apkeditor.ui.studio.HomeBody
@@ -84,7 +84,7 @@ fun HomeScreen(
                 } else scope.launch {
                     progress = 0
                     val file = UpdateCenter.download(context, offer) { progress = it.coerceAtLeast(0) }
-                    ApkInstaller.install(context, listOf(file))
+                    context.installApks(listOf(file))
                 }
             }, onDismiss = { update = null })
         }

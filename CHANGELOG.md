@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- The app requests call log, SMS, notifications, and storage at the screens that need them, and opens the system pages for all-files access, usage access, and unknown-app installs. Each of those screens shows whether access is granted and refreshes when you come back.
+- The assistant loads the live NVIDIA model list from the saved key and falls back to current model ids. API errors such as a rejected key, a missing model, or a rate limit are shown instead of failing quietly.
+- Resource monitor, deep scan, recycle bin, and calls no longer close the app when a permission is missing or a provider throws. A background error is reported instead of force-closing.
+
 ## 1.0.2
 
 - Deep scan walks accessible storage and, with Shizuku or root, tmp, trash, LOST.DIR, and caches. It matches file signatures (JPEG, PNG, GIF, WEBP, PDF, MP4, ZIP, APK, Office, MP3, SQLite), shows progress, filters by type, previews images, and restores into a Recovered folder. Unallocated space is scanned only when a block device is readable. This is not a raw-disk undelete and it does not rebuild deleted SQLite rows.

@@ -4,8 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -83,33 +85,60 @@ private val optionalPackages = listOf(
 fun ToolsScreen(wide: Boolean) {
     var selected by remember { mutableStateOf("") }
     if (!wide) {
-        Column(Modifier.fillMaxSize()) {
-            com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter()).padding(bottom = com.apkeditor.ui.theme.Space.x8)) {
-                Panel(Modifier.padding(top = com.apkeditor.ui.theme.Space.x4)) {
-                    tools.forEachIndexed { index, tool ->
-                        if (index > 0) Hairline()
-                        QuietRow(tool.second, onClick = { selected = if (selected == tool.first) "" else tool.first })
-                        if (selected == tool.first) Column(Modifier.padding(horizontal = com.apkeditor.ui.theme.Space.x3, vertical = com.apkeditor.ui.theme.Space.x2)) { ToolBody(tool.first) }
+        if (selected.isBlank()) {
+            Column(Modifier.fillMaxSize()) {
+                com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter()).padding(bottom = com.apkeditor.ui.theme.Space.x8)) {
+                    Panel(Modifier.padding(top = com.apkeditor.ui.theme.Space.x4)) {
+                        tools.forEachIndexed { index, tool ->
+                            if (index > 0) Hairline()
+                            QuietRow(tool.second, onClick = { selected = tool.first })
+                        }
                     }
                 }
             }
+        } else {
+            ToolHost(selected, onBack = { selected = "" })
         }
     } else {
         Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(0.34f)) {
+            Column(Modifier.weight(0.34f).fillMaxHeight()) {
                 com.apkeditor.ui.ScreenHeader("Tools", "Workbench")
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter())) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = com.apkeditor.ui.pageGutter())) {
                     tools.forEach { tool ->
                         QuietRow(tool.second, onClick = { selected = tool.first })
                         Hairline()
                     }
                 }
             }
-            Column(Modifier.weight(0.66f).verticalScroll(rememberScrollState())) {
+            Box(Modifier.weight(0.66f).fillMaxHeight()) {
                 if (selected.isBlank()) {
                     com.apkeditor.ui.EmptyState("Choose a tool", "The list on the left is every tool. Wide screens keep the list and the tool together.", Icons.Outlined.Build)
-                } else ToolBody(selected)
+                } else {
+                    ToolHost(selected, onBack = null)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolHost(id: String, onBack: (() -> Unit)?) {
+    when (id) {
+        "monitor" -> MonitorTool(onBack)
+        "trash" -> TrashTool(onBack)
+        "deep" -> DeepScanTool(onBack)
+        "calls" -> CallsTool(onBack)
+        else -> Column(Modifier.fillMaxSize()) {
+            com.apkeditor.ui.ScreenHeader(tools.firstOrNull { it.first == id }?.second ?: "Tool", onBack = onBack)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = com.apkeditor.ui.pageGutter())
+                    .padding(bottom = com.apkeditor.ui.theme.Space.x8),
+            ) {
+                ToolBody(id)
             }
         }
     }
@@ -128,10 +157,6 @@ private fun ToolBody(id: String) {
         "logcat" -> ShellTool("Logcat", "logcat -d -t 200")
         "processes" -> ShellTool("Processes", "ps -A")
         "debloat" -> DebloatTool()
-        "monitor" -> MonitorTool()
-        "trash" -> TrashTool()
-        "deep" -> DeepScanTool()
-        "calls" -> CallsTool()
     }
 }
 

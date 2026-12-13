@@ -1,9 +1,7 @@
 package com.apkeditor
 
-import android.Manifest
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,13 +49,10 @@ import kotlinx.coroutines.flow.first
 import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent {
             val context = LocalContext.current
             var settings by remember { mutableStateOf(SettingsSnapshot()) }
@@ -99,7 +94,10 @@ private fun AppRoot(settings: SettingsSnapshot) {
     }
     val fade = tween<Float>(180)
     val snacks = androidx.compose.runtime.remember { SnackbarHostState() }
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     LaunchedEffect(Unit) {
+        val missing = com.apkeditor.core.Access.missing(context, com.apkeditor.core.Access.notificationPermissions())
+        if (missing.isNotEmpty()) notify.launch(missing)
         context.graph().ui.messages.collect { snacks.showSnackbar(it) }
     }
     AppScaffold(selected = route, onNavigate = { dest -> nav.navigate(dest) { launchSingleTop = true } }, snackbarHostState = snacks) {

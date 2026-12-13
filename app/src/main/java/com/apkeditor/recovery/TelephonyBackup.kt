@@ -23,38 +23,55 @@ object TelephonyBackup {
 
     fun readCalls(context: Context): List<CallRow> {
         if (!canReadCalls(context)) return emptyList()
-        val rows = ArrayList<CallRow>()
-        context.contentResolver.query(
-            CallLog.Calls.CONTENT_URI,
-            arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME),
-            null, null, "${CallLog.Calls.DATE} DESC",
-        )?.use { cursor ->
-            while (cursor.moveToNext() && rows.size < 2000) {
-                rows += CallRow(
-                    cursor.getString(0).orEmpty(),
-                    cursor.getInt(1),
-                    cursor.getLong(2),
-                    cursor.getLong(3),
-                    cursor.getString(4).orEmpty(),
-                )
+        return try {
+            val rows = ArrayList<CallRow>()
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME),
+                null, null, "${CallLog.Calls.DATE} DESC",
+            )?.use { cursor ->
+                val number = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val type = cursor.getColumnIndex(CallLog.Calls.TYPE)
+                val date = cursor.getColumnIndex(CallLog.Calls.DATE)
+                val duration = cursor.getColumnIndex(CallLog.Calls.DURATION)
+                val name = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                while (cursor.moveToNext() && rows.size < 2000) {
+                    rows += CallRow(
+                        cursor.stringAt(number),
+                        cursor.intAt(type),
+                        cursor.longAt(date),
+                        cursor.longAt(duration),
+                        cursor.stringAt(name),
+                    )
+                }
             }
+            rows
+        } catch (_: Throwable) {
+            emptyList()
         }
-        return rows
     }
 
     fun readSms(context: Context): List<SmsRow> {
         if (!canReadSms(context)) return emptyList()
-        val rows = ArrayList<SmsRow>()
-        context.contentResolver.query(
-            Telephony.Sms.CONTENT_URI,
-            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
-            null, null, "${Telephony.Sms.DATE} DESC",
-        )?.use { cursor ->
-            while (cursor.moveToNext() && rows.size < 2000) {
-                rows += SmsRow(cursor.getString(0).orEmpty(), cursor.getString(1).orEmpty(), cursor.getLong(2), cursor.getInt(3))
+        return try {
+            val rows = ArrayList<SmsRow>()
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE),
+                null, null, "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                val address = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val body = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val date = cursor.getColumnIndex(Telephony.Sms.DATE)
+                val type = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                while (cursor.moveToNext() && rows.size < 2000) {
+                    rows += SmsRow(cursor.stringAt(address), cursor.stringAt(body), cursor.longAt(date), cursor.intAt(type))
+                }
             }
+            rows
+        } catch (_: Throwable) {
+            emptyList()
         }
-        return rows
     }
 
     fun export(context: Context, calls: List<CallRow>, sms: List<SmsRow>): File {
@@ -70,6 +87,14 @@ object TelephonyBackup {
 
     fun restoreCalls(context: Context, file: File): Int {
         if (!canWriteCalls(context)) error("Write call log permission is not granted")
+        return try {
+            restoreCallsUnsafe(context, file)
+        } catch (t: Throwable) {
+            error(t.message ?: "Could not restore the call log")
+        }
+    }
+
+    private fun restoreCallsUnsafe(context: Context, file: File): Int {
         val array = JSONObject(file.readText()).optJSONArray("calls") ?: JSONArray()
         var count = 0
         for (i in 0 until array.length()) {
@@ -163,3 +188,12 @@ object TelephonyBackup {
     private fun granted(context: Context, permission: String) =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 }
+
+private fun android.database.Cursor.stringAt(index: Int): String =
+    if (index < 0) "" else getString(index).orEmpty()
+
+private fun android.database.Cursor.intAt(index: Int): Int =
+    if (index < 0) 0 else getInt(index)
+
+private fun android.database.Cursor.longAt(index: Int): Long =
+    if (index < 0) 0L else getLong(index)

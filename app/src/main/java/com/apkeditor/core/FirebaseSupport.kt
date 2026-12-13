@@ -2,6 +2,9 @@ package com.apkeditor.core
 
 import android.app.Application
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import com.apkeditor.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.analytics.FirebaseAnalytics
@@ -63,7 +66,13 @@ object FirebaseSupport {
                     FirebaseCrashlytics.getInstance().recordException(error)
                 }
             }
-            previous?.uncaughtException(thread, error)
+            val message = error.message ?: "Something went wrong"
+            Handler(Looper.getMainLooper()).post {
+                runCatching { Toast.makeText(app, message, Toast.LENGTH_LONG).show() }
+            }
+            if (thread == Looper.getMainLooper().thread) {
+                previous?.uncaughtException(thread, error)
+            }
         }
         if (configured(app)) {
             runCatching { start(app) }

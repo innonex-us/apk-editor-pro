@@ -78,7 +78,7 @@ class ScreenGalleryTest {
 @Composable
 private fun sampleSettings(notice: String?) {
     SettingsBody(
-        version = "Version 1.0.0 (1)",
+        version = "Version 1.0.3 (4)",
         theme = ThemeMode.Dark,
         onTheme = themeFn,
         dynamic = false,
@@ -105,10 +105,11 @@ private fun sampleSettings(notice: String?) {
         onSaveKey = {},
         onClearKey = {},
         models = listOf(
-            "nvidia/llama-3.1-nemotron-70b-instruct",
             "meta/llama-3.3-70b-instruct",
-            "deepseek-ai/deepseek-r1",
+            "nvidia/llama-3.3-nemotron-super-49b-v1",
+            "meta/llama-3.1-8b-instruct",
             "qwen/qwen2.5-coder-32b-instruct",
+            "deepseek-ai/deepseek-r1",
         ),
         model = "meta/llama-3.3-70b-instruct",
         onModel = str,
@@ -187,14 +188,16 @@ private fun Frame(screen: String, dark: Boolean) {
                     "Data",
                     "Data and screen time cover 30 days. Memory of other apps needs Shizuku or root.",
                     false, str, {}, {},
+                    accessGranted = false,
                 )
                 "trash" -> com.apkeditor.ui.screens.TrashBody(
                     listOf(com.apkeditor.recovery.TrashItem("1", "notes", "/data/projects/notes", 1L, 4_200_000L, "Project notes")),
                     listOf(com.apkeditor.recovery.ScanHit("/sdcard/Download/cache.tmp", 12000L, "temp file", "storage")),
                     "Deleting a project in this app moves it here. A scan cannot promise older deletions.",
                     str, str, {}, {}, str,
+                    accessState = "All files access is off. A full scan needs that setting.",
                 )
-                "calls" -> com.apkeditor.ui.screens.CallsBody(18, 42, "Export needs read permission. Root carve is best effort and is not a guaranteed undelete.", listOf("mmssms.db: leftover text fragment"), false, {}, {}, {}, {}, {}, bool)
+                "calls" -> com.apkeditor.ui.screens.CallsBody(18, 42, "Export needs read permission. Root carve is best effort and is not a guaranteed undelete.", listOf("mmssms.db: leftover text fragment"), false, {}, {}, {}, {}, {}, bool, accessState = "Call log missing. SMS missing. Write call log missing.")
                 "deep-scan" -> com.apkeditor.ui.screens.DeepScanBody(
                     "Scanned 1480 · found 3",
                     "All",
@@ -205,6 +208,8 @@ private fun Frame(screen: String, dark: Boolean) {
                     ),
                     "Signature matches only. This is not a raw-disk undelete and it does not rebuild deleted SQLite rows.",
                     false, str, {}, {}, intFn, {}, bool, false,
+                    accessState = "All files access is off. A full scan needs that setting.",
+                    needsGrant = true,
                 )
                 "tools" -> Column(Modifier.fillMaxSize()) {
                     com.apkeditor.ui.ScreenHeader("Tools", "Analyze, patch, monitor, recover")
@@ -254,7 +259,7 @@ private fun Frame(screen: String, dark: Boolean) {
 }
 
 private val sampleHome = HomeUi(
-    "Version 1.0.0",
+    "Version 1.0.3",
     listOf(
         HomeProject("1", "Notes", "com.example.notes"),
         HomeProject("2", "Field Notes", "com.example.fieldnotes"),
